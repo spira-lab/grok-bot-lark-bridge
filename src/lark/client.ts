@@ -1,10 +1,13 @@
 import type { Logger } from "../logger.js";
-import type { LarkClient } from "./types.js";
+import { chronologicalHistory, parseHistoryItems } from "./history.js";
+import type { LarkClient, LarkHistoryMessage, LarkHistoryQuery } from "./types.js";
 
 type TokenCache = {
   token: string;
   expiresAt: number;
 };
+
+type FetchLike = typeof fetch;
 
 export class HttpLarkClient implements LarkClient {
   private cache: TokenCache | undefined;
@@ -15,6 +18,7 @@ export class HttpLarkClient implements LarkClient {
     private readonly appId: string,
     private readonly appSecret: string,
     private readonly logger: Logger,
+    private readonly fetchImpl: FetchLike = fetch,
   ) {}
 
   async replyText(messageId: string, text: string, replyInThread: boolean): Promise<void> {
@@ -48,6 +52,20 @@ export class HttpLarkClient implements LarkClient {
     });
   }
 
+  async listRecentMessages(query: LarkHistoryQuery): Promise<LarkHistoryMessage[]> {
+    const limit = Math.min(50, Math.max(1, query.limit));
+    const token = await this.tenantToken();
+    const params = new URLSearchParams({
+      container_id_type: query.threadId ? "thread" : "chat",
+      container_id: query.threadId || query.chatId,
+      sort_type: "ByCreateTimeDesc",
+      page_size: String(limit),
+    });
+    const body = await this.getJson(`/open-apis/im/v1/messages?${params.toString()}`, token);
+    const data = body && typeof body === "object" ? (body as { data?: { items?: unknown } }).data : undefined;
+    return chronologicalHistory(parseHistoryItems(data?.items)).slice(-limit);
+  }
+
   private async tenantToken(): Promise<string> {
     const now = Date.now();
     if (this.cache && this.cache.expiresAt - 60_000 > now) return this.cache.token;
@@ -59,7 +77,7 @@ export class HttpLarkClient implements LarkClient {
   }
 
   private async mintToken(): Promise<string> {
-    const response = await fetch(`${this.apiBase}/open-apis/auth/v3/tenant_access_token/internal`, {
+    const response = await this.fetchImpl(`${this.apiBase}/open-apis/auth/v3/tenant_access_token/internal`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ app_id: this.appId, app_secret: this.appSecret }),
@@ -77,7 +95,7 @@ export class HttpLarkClient implements LarkClient {
   }
 
   private async request(path: string, token: string, payload: unknown): Promise<void> {
-    const response = await fetch(`${this.apiBase}${path}`, {
+    const response = await this.fetchImpl(`${this.apiBase}${path}`, {
       method: "POST",
       headers: {
         authorization: `Bearer ${token}`,
@@ -91,12 +109,28 @@ export class HttpLarkClient implements LarkClient {
       throw new Error("lark_api_failed");
     }
   }
+
+  private async getJson(path: string, token: string): Promise<unknown> {
+    const response = await this.fetchImpl(`${this.apiBase}${path}`, {
+      method: "GET",
+      headers: { authorization: `Bearer ${token}` },
+    });
+    const body = (await response.json().catch(() => ({}))) as { code?: number };
+    if (!response.ok || (typeof body.code === "number" && body.code !== 0)) {
+      this.logger.warn({ status: response.status, code: body.code, path }, "Lark API request failed");
+      throw new Error("lark_api_failed");
+    }
+    return body;
+  }
 }
 
 export class NoopLarkClient implements LarkClient {
   async replyText(): Promise<void> {}
   async sendText(): Promise<void> {}
   async addReaction(): Promise<void> {}
+  async listRecentMessages(): Promise<LarkHistoryMessage[]> {
+    return [];
+  }
 }
 
 export function chunkText(text: string, max = 3500): string[] {

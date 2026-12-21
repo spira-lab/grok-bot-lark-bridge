@@ -12,9 +12,9 @@ Lark 要求尽快确认事件。Grok Bot 的 webhook 触发是异步的：POST �
 
 1. 通过 HTTP（`POST /lark/events`）或可选的 WebSocket 接收 Lark 事件。
 2. 校验、去重，并执行默认拒绝的白名单策略。
-3. 立即向 Lark 返回确认，并可在用户消息上添加表情回应。
-4. 向 Grok Bot 发送带签名的触发请求，包含最新消息、精简的近期上下文、回调 URL 和单次运行能力令牌。
-5. 接收 `progress` / `delta` / `final` / `error` 回调，并把回复发回 Lark。
+3. 立即向 Lark 返回确认，并仅在私聊和 `@bot` 提及上添加可选表情回应。
+4. 向 Grok Bot 发送带签名的触发请求，包含最新消息、精简的近期上下文、可选的群聊/话题上下文、回调 URL 和单次运行能力令牌。
+5. 接收 `progress` / `delta` / `final` / `error` / `no_reply` 回调，并在确实需要回复时把内容发回 Lark。
 6. 接收带 HMAC 签名的主动通知，目标只能是已登记的别名。
 
 服务是单个 Node 22 进程（TypeScript、Hono、SQLite、pino），打包成一个容器。参考部署平台是 Railway 和 Fly.io。
@@ -42,7 +42,9 @@ flowchart LR
 - 支持 Lark URL 校验、verification token、可选 encrypt key 签名和 AES 解密
 - 用 SQLite 做事件去重和近期会话历史
 - 对用户、群聊和管理员执行默认拒绝白名单
-- 用 Lark 表情回应确认收到消息（默认 `OnIt`），不再发送文本确认
+- 仅在私聊和 `@bot` 提及时用 Lark 表情回应确认收到消息（默认 `OnIt`）；未提及机器人的群消息不会预先加表情
+- 可选拉取 Lark 群聊/话题近期消息（`LARK_FETCH_CONTEXT_MESSAGES`），供 Grok Bot 判断是否需要回复
+- 支持静默 `no_reply` 回调：结束本次运行，且不向 Lark 发送任何消息
 - Grok Bot 触发请求使用 Stripe 风格签名（`t=<unix_sec>,v1=<hex_hmac>`）
 - 单次运行能力令牌，校验使用恒定时间比较
 - `POST /v1/notify` 支持 HMAC、时间戳偏移检查、nonce 防重放和别名查找
@@ -127,13 +129,14 @@ pnpm dev
 ### Lark 开放平台
 
 1. 创建企业自建应用，并启用机器人能力。
-2. 开通私聊和群聊所需的收发消息权限，以及添加消息表情回应的权限。
+2. 开通私聊和群聊所需的收发消息权限，以及添加消息表情回应的权限。若要接收群内全部消息并拉取近期群历史，还需开通 `im:message.group_msg`（读取机器人所在群的全部消息）。未开通该权限时，请保持 `LARK_REQUIRE_MENTION=true`，仅依赖 `@bot` 提及。
 3. 在 Railway / Fly.io 上选择 **HTTP 事件订阅**。
 4. 把请求地址设为 `https://<your-app-domain>/lark/events`。
 5. 把 verification token（如果启用了加密，再加上 encrypt key）写入桥接服务变量。
 6. 订阅 `im.message.receive_v1`。
 7. 把机器人拉进测试会话，再把对应的用户或群 id 写入 `LARK_ALLOWED_USERS` 或 `LARK_ALLOWED_CHATS`。未列入白名单的会话会被拒绝。
-8. 如果还不知道发送者的 `open_id`，把 `LOG_LEVEL` 设为 `debug`，给机器人发一条私聊，然后在日志里查找 `allowlist denial identifiers`。info 级别日志仍会脱敏，不会输出这些 id。
+8. 如果机器人只应在被 `@` 时唤醒，保持 `LARK_REQUIRE_MENTION=true`。若希望 Grok Bot 阅读未提及机器人的群消息、结合近期群聊/话题上下文，并在无关同事闲聊时用 `no_reply` 保持安静，请设置 `LARK_REQUIRE_MENTION=false`。
+9. 如果还不知道发送者的 `open_id`，把 `LOG_LEVEL` 设为 `debug`，给机器人发一条私聊，然后在日志里查找 `allowlist denial identifiers`。info 级别日志仍会脱敏，不会输出这些 id。
 
 `LARK_INGRESS=ws` 会按配置启用 WebSocket 适配器，适合 NAT 或本地环境。Railway 和 Fly.io 上的生产部署应使用 HTTP。
 
@@ -145,9 +148,9 @@ pnpm dev
 4. 如果例程要调用 `/v1/notify`，把 `GROKBOT_CALLBACK_SECRET` 存为例程密钥。
 5. 把例程 webhook URL 写入 `GROKBOT_WEBHOOK_URL`。
 
-触发载荷是自描述的。例程读取 `webhook_event`，结合 `history` 回答最新的 `message`，再向 `callback.url` 发送事件，并带上 `Authorization: Bearer <callback.token>`。
+触发载荷是自描述的。例程读取 `webhook_event`，结合 `history` 和 `context_messages` 回答最新的 `message`，再向 `callback.url` 发送事件，并带上 `Authorization: Bearer <callback.token>`。群聊载荷还会包含 `mentioned_bot`、`chat_type` 和 `thread_id`。如果最新消息只是无关的同事闲聊，请发送 `no_reply`，不要发送 `final`。
 
-回调示例：
+回复回调示例：
 
 ```http
 POST /v1/runs/<run_id>/events
@@ -155,6 +158,16 @@ Authorization: Bearer lbcap.v1....
 Content-Type: application/json
 
 { "type": "final", "seq": 1, "markdown": "Here is the summary." }
+```
+
+静默回调示例：
+
+```http
+POST /v1/runs/<run_id>/events
+Authorization: Bearer lbcap.v1....
+Content-Type: application/json
+
+{ "type": "no_reply", "seq": 1, "reason": "unrelated teammate chatter" }
 ```
 
 通知示例：
@@ -186,13 +199,16 @@ Content-Type: application/json
 | `LARK_ALLOWED_USERS` | 私聊白名单 | 否 |
 | `LARK_ALLOWED_CHATS` | 群聊白名单 | 否 |
 | `LARK_ADMINS` | 管理员 open id | 否 |
-| `LARK_ACK_REACTION_EMOJI` | 确认表情的 `emoji_type`（`OnIt`、`THUMBSUP`、`DONE`、`OK`）。设为 `off` 或留空可关闭 | 否 |
+| `LARK_REQUIRE_MENTION` | 为 `true`（默认）时，非管理员未提及机器人的群消息会被忽略。设为 `false` 后会转发这些消息，由 Grok Bot 决定是否回复 | 否 |
+| `LARK_FETCH_CONTEXT_MESSAGES` | 写入触发载荷的近期 Lark 群聊/话题消息条数。默认 `15`。`0` 表示关闭拉取。失败时回退到本地 SQLite 历史 | 否 |
+| `LARK_ACK_REACTION_EMOJI` | 确认表情的 `emoji_type`（`OnIt`、`THUMBSUP`、`DONE`、`OK`）。设为 `off` 或留空可关闭。仅用于私聊和 `@bot` 提及 | 否 |
 | `LOG_LEVEL` | pino 日志级别。设为 `debug` 可打印白名单拒绝时的 id | 否 |
 | `GROKBOT_WEBHOOK_URL` | 例程 webhook URL | 按密钥对待 |
 | `GROKBOT_SENDER_SECRET` | 触发请求 HMAC 密钥 | 是 |
 | `GROKBOT_SIGNATURE_HEADER` | 触发签名请求头名称 | 否 |
 | `GROKBOT_CALLBACK_SECRET` | 通知 HMAC 密钥 | 是 |
 | `BRIDGE_TOKEN_KEY` | 能力令牌签名密钥 | 是 |
+| `GROKBOT_MAX_TRIGGER_BYTES` | 触发载荷最大字节数。超出时会先丢弃最旧的 `context_messages` | 否 |
 | `NOTIFY_ALIASES` | 别名到 chat id 的 JSON 映射 | 否 |
 
 占位示例见 [`.env.example`](./.env.example)。
@@ -216,7 +232,7 @@ pnpm build
 pnpm start
 ```
 
-测试覆盖 `/healthz`、Lark URL 校验与去重、HMAC 签名、能力令牌、SQLite，以及假 Lark 与假 Grok Bot 的回调闭环。
+测试覆盖 `/healthz`、Lark URL 校验与去重、HMAC 签名、能力令牌、SQLite、按场景添加确认表情、`no_reply` 完成运行、群聊/话题历史拉取、载荷大小预算，以及假 Lark 与假 Grok Bot 的回调闭环。
 
 ## 许可证
 

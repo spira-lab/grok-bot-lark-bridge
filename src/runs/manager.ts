@@ -3,8 +3,8 @@ import type { BridgeConfig } from "../config.js";
 import { hashCapabilityToken, mintCapabilityToken } from "../auth/capability.js";
 import { ulid } from "../core/ids.js";
 import { triggerWithRetry, type FetchLike } from "../grokbot/connector.js";
-import { buildTriggerPayload, shrinkPayload } from "../grokbot/payload.js";
-import type { LarkClient, NormalizedMessage } from "../lark/types.js";
+import { buildTriggerPayload, shrinkPayload, type ContextMessage, type TriggerContext } from "../grokbot/payload.js";
+import type { LarkClient, LarkHistoryMessage, NormalizedMessage } from "../lark/types.js";
 import { scopeKeyFor } from "../lark/normalize.js";
 import type { Logger } from "../logger.js";
 import { evaluateAccess } from "../policy/access.js";
@@ -159,6 +159,8 @@ export class RunManager {
       history.turns.pop();
     }
 
+    const contextMessages = await this.loadGroupContext(message);
+
     const payload = buildTriggerPayload({
       runId,
       attempt,
@@ -166,8 +168,12 @@ export class RunManager {
       sourceKind: message.chatType === "p2p" ? "im_dm" : message.threadId ? "im_topic" : "im_group",
       chatLabel: message.chatType === "p2p" ? "dm" : "group",
       actorId: pseudonymize(config, tokenKey, message.senderOpenId),
+      mentionedBot: message.mentionedBot,
+      chatType: message.chatType,
+      threadId: message.threadId,
       text: message.text,
       history,
+      contextMessages,
       callbackUrl: `${config.publicUrl}/v1/runs/${runId}/events`,
       token,
       expiresAt: Math.floor((expiresAt + 60_000) / 1000),
@@ -203,10 +209,48 @@ export class RunManager {
   private async ackWithReaction(message: NormalizedMessage): Promise<void> {
     const emoji = this.deps.config.ackReactionEmoji;
     if (!emoji) return;
+    if (!shouldAckWithReaction(message)) return;
     try {
       await this.deps.lark.addReaction(message.messageId, emoji);
     } catch (error) {
       this.deps.logger.warn({ err: error, messageId: message.messageId }, "failed to add Lark ack reaction");
+    }
+  }
+
+  private async loadGroupContext(message: NormalizedMessage): Promise<TriggerContext> {
+    const { config, logger, lark, tokenKey } = this.deps;
+    const empty: TriggerContext = {
+      note: contextNote(message, false),
+      messages: [],
+      truncated: false,
+    };
+    if (config.fetchContextMessages <= 0 || message.chatType !== "group") {
+      return empty;
+    }
+
+    try {
+      const fetched = await lark.listRecentMessages({
+        chatId: message.chatId,
+        threadId: message.threadId,
+        limit: Math.min(50, config.fetchContextMessages + 1),
+      });
+      const selected = selectContextMessages(
+        fetched,
+        message,
+        config.fetchContextMessages,
+        (senderId) => pseudonymize(config, tokenKey, senderId),
+      );
+      return {
+        note: contextNote(message, true),
+        messages: selected.messages,
+        truncated: selected.truncated,
+      };
+    } catch (error) {
+      logger.warn(
+        { err: error, chatType: message.chatType, hasThread: Boolean(message.threadId) },
+        "failed to fetch Lark group context; falling back to local SQLite history",
+      );
+      return empty;
     }
   }
 
@@ -215,8 +259,51 @@ export class RunManager {
   }
 }
 
+export function shouldAckWithReaction(message: Pick<NormalizedMessage, "chatType" | "mentionedBot">): boolean {
+  return message.chatType === "p2p" || message.mentionedBot;
+}
+
+export function selectContextMessages(
+  fetched: LarkHistoryMessage[],
+  trigger: Pick<NormalizedMessage, "messageId" | "text">,
+  limit: number,
+  mapSenderId: (senderId: string) => string,
+): { messages: ContextMessage[]; truncated: boolean } {
+  const deduped = fetched.filter((item) => item.messageId !== trigger.messageId && item.text);
+  const truncated = deduped.length > limit;
+  const window = deduped.slice(-limit);
+  return {
+    truncated,
+    messages: window.map((item) => ({
+      sender_id: item.senderId ? mapSenderId(item.senderId) : "unknown",
+      sender_type: item.senderType || "user",
+      text: clipContext(item.text, 800),
+      at: item.createTimeMs,
+    })),
+  };
+}
+
+function contextNote(message: NormalizedMessage, fetched: boolean): string {
+  if (message.chatType !== "group") {
+    return "Direct messages use local SQLite session history. Group chat context is not fetched for DMs.";
+  }
+  if (!fetched) {
+    return "Recent Lark group/thread messages were unavailable. Use local SQLite history and the latest message to decide whether a reply is warranted.";
+  }
+  if (message.threadId) {
+    return "Recent messages from this Lark thread, oldest first. The triggering message is omitted. Use this context plus mentioned_bot to decide whether to reply or send no_reply.";
+  }
+  return "Recent messages from this Lark group chat, oldest first. The triggering message is omitted. Use this context plus mentioned_bot to decide whether to reply or send no_reply.";
+}
+
+function clipContext(text: string, max: number): string {
+  if (text.length <= max) return text;
+  return `${text.slice(0, max - 1)}…`;
+}
+
 function pseudonymize(config: BridgeConfig, tokenKey: string, openId: string): string {
   if (!config.pseudonymizeUsers) return openId;
+  if (!openId) return "unknown";
   const digest = createHmac("sha256", tokenKey).update(openId).digest("hex").slice(0, 16);
   return `u_${digest}`;
 }

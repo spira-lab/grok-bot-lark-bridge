@@ -14,6 +14,11 @@ export const runEventSchema = z.discriminatedUnion("type", [
     message: z.string().max(4000),
     retryable: z.boolean().optional(),
   }),
+  z.object({
+    type: z.literal("no_reply"),
+    seq: z.number().int().positive(),
+    reason: z.string().max(4000).optional(),
+  }),
 ]);
 
 export const notifySchema = z.object({

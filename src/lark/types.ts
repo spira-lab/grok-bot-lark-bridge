@@ -29,8 +29,23 @@ export type NormalizedMessage = {
   createTimeMs: number;
 };
 
+export type LarkHistoryQuery = {
+  chatId: string;
+  threadId: string | null;
+  limit: number;
+};
+
+export type LarkHistoryMessage = {
+  messageId: string;
+  senderId: string;
+  senderType: string;
+  text: string;
+  createTimeMs: number;
+};
+
 export type LarkClient = {
   replyText(messageId: string, text: string, replyInThread: boolean): Promise<void>;
   sendText(chatId: string, text: string, threadId?: string | null): Promise<void>;
   addReaction(messageId: string, emojiType: string): Promise<void>;
+  listRecentMessages(query: LarkHistoryQuery): Promise<LarkHistoryMessage[]>;
 };

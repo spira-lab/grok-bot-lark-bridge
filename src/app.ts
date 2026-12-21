@@ -151,6 +151,12 @@ export function createApp(deps: AppDeps): Hono {
       return c.json({ ok: true });
     }
 
+    if (event.type === "no_reply") {
+      deps.logger.info({ runId, reason: event.reason }, "Grok Bot completed run with no_reply");
+      await deps.runs.completeRun(runId, undefined, false);
+      return c.json({ ok: true });
+    }
+
     const replyTarget = run.messageId;
     const inThread = Boolean(run.threadId);
     if (event.type === "final") {

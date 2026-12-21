@@ -1,9 +1,9 @@
 import type { LarkEventEnvelope, NormalizedMessage } from "./types.js";
 
-type Mention = {
+export type Mention = {
   key?: string;
   name?: string;
-  id?: { open_id?: string; user_id?: string };
+  id?: { open_id?: string; user_id?: string } | string;
 };
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -45,7 +45,7 @@ export function normalizeMessageEvent(envelope: LarkEventEnvelope, botOpenId: st
   const senderOpenId = asString(senderId?.open_id) || asString(sender?.open_id);
   const text = extractText(asString(message.content), mentions);
   const mentionedBot = mentions.some((mention) => {
-    const openId = mention.id?.open_id;
+    const openId = typeof mention.id === "string" ? mention.id : mention.id?.open_id;
     if (botOpenId && openId) return openId === botOpenId;
     return Boolean(mention.key);
   });
