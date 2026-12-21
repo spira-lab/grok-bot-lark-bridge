@@ -13,8 +13,8 @@ Lark expects a fast acknowledgement. Grok Bot webhook triggers are asynchronous:
 1. Receives Lark events over HTTP (`POST /lark/events`) or optional WebSocket ingress.
 2. Verifies, deduplicates, and applies a default-deny allowlist.
 3. Acknowledges Lark immediately, then adds an optional emoji reaction on DMs and `@bot` mentions.
-4. POSTs a signed trigger to Grok Bot with the latest message, compact recent history, optional group/thread context, a callback URL, and a per-run capability token.
-5. Accepts `progress` / `delta` / `final` / `error` / `no_reply` callbacks and replies in Lark when a response is warranted.
+4. POSTs a signed trigger to Grok Bot with a compact webhook preview, a callback URL, a context URL, and a per-run capability token. The full chat/thread snapshot stays on the bridge.
+5. Accepts `progress` / `delta` / `final` / `error` / `no_reply` callbacks and replies in Lark when a response is warranted. Grok Bot can also `GET /v1/runs/:id/context` with the same capability token when the webhook preview is truncated.
 6. Accepts HMAC-signed proactive notifications addressed to destination aliases.
 
 The service is one Node 22 process (TypeScript, Hono, SQLite, pino) packaged as a single container. Reference deployments are Railway and Fly.io.
@@ -29,6 +29,7 @@ flowchart LR
   Runs --> Trigger["Signed Grok Bot webhook"]
   Trigger --> Routine["Fresh Grok Bot routine run"]
   Routine --> Callback["POST /v1/runs/:id/events"]
+  Routine --> Context["GET /v1/runs/:id/context"]
   Routine --> Notify["POST /v1/notify"]
   Callback --> Reply["Reply in Lark"]
   Notify --> Reply
@@ -44,6 +45,8 @@ Full design notes, contracts, and the phased roadmap live in [`ARCHITECTURE.md`]
 - Default-deny allowlists for users, chats, and admins
 - Lark emoji reaction acknowledgement (`OnIt` by default) on DMs and `@bot` mentions; unmentioned group messages skip the upfront reaction
 - Optional Lark group/thread history (`LARK_FETCH_CONTEXT_MESSAGES`) so Grok Bot can decide whether to reply
+- Compact webhook previews under `GROKBOT_WEBHOOK_PREVIEW_BYTES`, with `callback` serialized before `history` and `context_messages`
+- `GET /v1/runs/:id/context` for the full stored run snapshot when `context_truncated` is true
 - Silent `no_reply` callback that completes a run without posting in Lark
 - Stripe-style Grok Bot trigger signatures (`t=<unix_sec>,v1=<hex_hmac>`)
 - Per-run capability tokens with constant-time verification
@@ -148,7 +151,16 @@ SQLite defaults to `/data/bridge.db` when `/data` is writable, otherwise `./data
 4. Store `GROKBOT_CALLBACK_SECRET` as a routine secret if the routine will call `/v1/notify`.
 5. Put the routine webhook URL in `GROKBOT_WEBHOOK_URL`.
 
-The trigger payload is self-describing. The routine reads `webhook_event`, answers the latest `message` using `history` and `context_messages`, and POSTs events to `callback.url` with `Authorization: Bearer <callback.token>`. Group payloads also include `mentioned_bot`, `chat_type`, and `thread_id`. If the latest message is unrelated teammate chatter, POST `no_reply` instead of `final`.
+The trigger payload is self-describing. The routine reads `webhook_event`, answers the latest `message` using `history` and `context_messages`, and POSTs events to `callback.url` with `Authorization: Bearer <callback.token>`. Group payloads also include `mentioned_bot`, `chat_type`, and `thread_id`.
+
+Grok Bot truncates incoming `<webhook_event>` bodies at roughly 4 KB. The bridge therefore serializes `callback` immediately after the routing fields and before `message`, `history`, and `context_messages`, so `callback.token` stays near the start of the JSON. The outbound webhook is a preview capped by `GROKBOT_WEBHOOK_PREVIEW_BYTES` (default `3500`). When any part of `message`, `history.turns`, or `context_messages` is omitted or trimmed, the payload sets `context_truncated: true`. The routine can then fetch the full stored snapshot:
+
+```http
+GET /v1/runs/<run_id>/context
+Authorization: Bearer lbcap.v1....
+```
+
+That endpoint uses the same per-run capability token as `POST /v1/runs/:id/events` and returns the untruncated `message`, `context_messages`, and `history`. If the latest message is unrelated teammate chatter, POST `no_reply` instead of `final`.
 
 Example reply callback:
 
@@ -200,7 +212,7 @@ Content-Type: application/json
 | `LARK_ALLOWED_CHATS` | Group allowlist | no |
 | `LARK_ADMINS` | Admin open ids | no |
 | `LARK_REQUIRE_MENTION` | When `true` (default), unmentioned group messages from non-admins are ignored. Set `false` to forward them so Grok Bot can decide whether to reply | no |
-| `LARK_FETCH_CONTEXT_MESSAGES` | Recent Lark group/thread messages to include in the trigger payload. Default `15`. `0` disables fetching. Failures fall back to local SQLite history | no |
+| `LARK_FETCH_CONTEXT_MESSAGES` | Recent Lark group/thread messages stored for the run and previewed in the trigger payload. Default `20`. `0` disables fetching. Failures fall back to local SQLite history | no |
 | `LARK_ACK_REACTION_EMOJI` | Ack reaction `emoji_type` (`OnIt`, `THUMBSUP`, `DONE`, `OK`). `off` or empty disables it. Added only for DMs and `@bot` mentions | no |
 | `LOG_LEVEL` | pino level. Use `debug` to print allowlist denial ids | no |
 | `GROKBOT_WEBHOOK_URL` | Routine webhook URL | treat as secret |
@@ -208,7 +220,9 @@ Content-Type: application/json
 | `GROKBOT_SIGNATURE_HEADER` | Trigger signature header name | no |
 | `GROKBOT_CALLBACK_SECRET` | Notify HMAC secret | yes |
 | `BRIDGE_TOKEN_KEY` | Capability-token signing key | yes |
-| `GROKBOT_MAX_TRIGGER_BYTES` | Maximum trigger payload size. Oldest `context_messages` are dropped first | no |
+| `GROKBOT_WEBHOOK_PREVIEW_BYTES` | Maximum outbound webhook preview size. Default `3500`, kept under Grok Bot's ~4 KB `<webhook_event>` cap. Oldest `context_messages` are dropped first, then `history.turns`, then long `message.text` | no |
+| `GROKBOT_MAX_CONTEXT_BYTES` | Maximum stored full-context snapshot size for `GET /v1/runs/:id/context`. Default `65536` | no |
+| `GROKBOT_MAX_TRIGGER_BYTES` | Legacy trigger-size knob retained for compatibility. Webhook previews use `GROKBOT_WEBHOOK_PREVIEW_BYTES` | no |
 | `NOTIFY_ALIASES` | JSON map of alias → chat id | no |
 
 See [`.env.example`](./.env.example) for placeholders.
@@ -232,7 +246,7 @@ pnpm build
 pnpm start
 ```
 
-Tests cover `/healthz`, Lark URL verification and dedup, HMAC signing, capability tokens, SQLite, selective ack reactions, `no_reply` completion, group/thread history fetching, payload budgeting, and a fake Lark ↔ fake Grok Bot callback flow.
+Tests cover `/healthz`, Lark URL verification and dedup, HMAC signing, capability tokens, SQLite, selective ack reactions, `no_reply` completion, group/thread history fetching, webhook preview budgeting, `GET /v1/runs/:id/context`, and a fake Lark ↔ fake Grok Bot callback flow.
 
 ## License
 

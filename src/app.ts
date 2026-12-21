@@ -8,7 +8,7 @@ import { normalizeMessageEvent } from "./lark/normalize.js";
 import { parseLarkWebhook } from "./lark/webhook.js";
 import type { Logger } from "./logger.js";
 import type { RunManager } from "./runs/manager.js";
-import type { SqliteStore } from "./store/sqlite.js";
+import type { RunRecord, SqliteStore } from "./store/sqlite.js";
 import { SERVICE_NAME, VERSION } from "./version.js";
 
 export type AppDeps = {
@@ -102,6 +102,21 @@ export function createApp(deps: AppDeps): Hono {
     return c.json({ ok: true });
   });
 
+  app.get("/v1/runs/:id/context", async (c) => {
+    const runId = c.req.param("id");
+    const auth = authorizeRunCapability(deps, runId, c.req.header("authorization"), now());
+    if (!auth.ok) return c.json({ ok: false, error: auth.error }, auth.status);
+
+    const stored = deps.store.getRunContext(runId);
+    if (!stored) return c.json({ ok: false, error: "context_not_found" }, 404);
+
+    try {
+      return c.json(JSON.parse(stored) as unknown);
+    } catch {
+      return c.json({ ok: false, error: "invalid_context" }, 500);
+    }
+  });
+
   app.post("/v1/runs/:id/events", async (c) => {
     const runId = c.req.param("id");
     const token = parseBearer(c.req.header("authorization"));
@@ -110,23 +125,9 @@ export function createApp(deps: AppDeps): Hono {
     const rawBody = await readBody(c.req.raw);
     if (rawBody === undefined) return c.json({ ok: false, error: "payload_too_large" }, 413);
 
-    const run = deps.store.getRun(runId);
-    if (!run) return c.json({ ok: false, error: "unknown_run" }, 404);
-
-    const claims = verifyCapabilityToken(deps.tokenKey, token, runId, Math.floor(now() / 1000));
-    if (!claims || !verifyStoredTokenHash(token, run.tokenHash)) {
-      return c.json({ ok: false, error: "invalid_token" }, 401);
-    }
-    if (claims.attempt !== run.attempt) {
-      return c.json({ ok: false, error: "superseded_attempt" }, 410);
-    }
-    if (run.status === "completed" || run.status === "failed" || run.status === "timed_out") {
-      return c.json({ ok: false, error: "run_closed" }, 410);
-    }
-    if (run.expiresAt < now()) {
-      deps.store.updateRun(runId, { status: "timed_out" });
-      return c.json({ ok: false, error: "run_expired" }, 410);
-    }
+    const auth = authorizeRunCapability(deps, runId, c.req.header("authorization"), now());
+    if (!auth.ok) return c.json({ ok: false, error: auth.error }, auth.status);
+    const run = auth.run;
 
     let json: unknown;
     try {
@@ -238,6 +239,39 @@ export function createApp(deps: AppDeps): Hono {
   });
 
   return app;
+}
+
+type RunAuthResult =
+  | { ok: true; run: RunRecord }
+  | { ok: false; status: 401 | 404 | 410; error: string };
+
+function authorizeRunCapability(
+  deps: AppDeps,
+  runId: string,
+  authorization: string | undefined,
+  nowMs: number,
+): RunAuthResult {
+  const token = parseBearer(authorization);
+  if (!token) return { ok: false, status: 401, error: "missing_token" };
+
+  const run = deps.store.getRun(runId);
+  if (!run) return { ok: false, status: 404, error: "unknown_run" };
+
+  const claims = verifyCapabilityToken(deps.tokenKey, token, runId, Math.floor(nowMs / 1000));
+  if (!claims || !verifyStoredTokenHash(token, run.tokenHash)) {
+    return { ok: false, status: 401, error: "invalid_token" };
+  }
+  if (claims.attempt !== run.attempt) {
+    return { ok: false, status: 410, error: "superseded_attempt" };
+  }
+  if (run.status === "completed" || run.status === "failed" || run.status === "timed_out") {
+    return { ok: false, status: 410, error: "run_closed" };
+  }
+  if (run.expiresAt < nowMs) {
+    deps.store.updateRun(runId, { status: "timed_out" });
+    return { ok: false, status: 410, error: "run_expired" };
+  }
+  return { ok: true, run };
 }
 
 async function readBody(request: Request): Promise<string | undefined> {

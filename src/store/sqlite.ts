@@ -85,6 +85,12 @@ CREATE TABLE IF NOT EXISTS run_events (
   PRIMARY KEY (run_id, seq)
 );
 
+CREATE TABLE IF NOT EXISTS run_contexts (
+  run_id TEXT PRIMARY KEY,
+  payload TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS aliases (
   alias TEXT PRIMARY KEY,
   chat_id TEXT NOT NULL,
@@ -275,6 +281,27 @@ export class SqliteStore {
       .prepare("INSERT OR IGNORE INTO run_events(run_id, seq, type, payload, received_at) VALUES (?, ?, ?, ?, ?)")
       .run(runId, seq, type, payload, now);
     return result.changes > 0;
+  }
+
+  saveRunContext(runId: string, payload: string, now: number): void {
+    this.db
+      .prepare(
+        `INSERT INTO run_contexts(run_id, payload, created_at) VALUES (?, ?, ?)
+         ON CONFLICT(run_id) DO UPDATE SET payload = excluded.payload, created_at = excluded.created_at`,
+      )
+      .run(runId, payload, now);
+  }
+
+  getRunContext(runId: string): string | undefined {
+    const row = this.db.prepare("SELECT payload FROM run_contexts WHERE run_id = ?").get(runId) as
+      | { payload: string }
+      | undefined;
+    return row?.payload;
+  }
+
+  sweepRunContexts(now: number, retentionDays: number): void {
+    const cutoff = now - retentionDays * 24 * 60 * 60 * 1000;
+    this.db.prepare("DELETE FROM run_contexts WHERE created_at < ?").run(cutoff);
   }
 
   upsertAlias(alias: string, chatId: string, threadId: string | null, label: string | null): void {

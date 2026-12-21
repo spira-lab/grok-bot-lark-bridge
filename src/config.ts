@@ -68,6 +68,8 @@ export type BridgeConfig = {
   runTtlMs: number;
   staleEventMs: number;
   maxTriggerBytes: number;
+  webhookPreviewBytes: number;
+  maxContextBytes: number;
   notifyAliases: Record<string, AliasTarget>;
   pseudonymizeUsers: boolean;
 };
@@ -166,10 +168,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
     historyCharBudget: envInt(env, "HISTORY_CHAR_BUDGET", 6000),
     historyRetentionDays: envInt(env, "HISTORY_RETENTION_DAYS", 30),
     historyMaxTurnsStored: envInt(env, "HISTORY_MAX_TURNS_STORED", 200),
-    fetchContextMessages: clampFetchContextMessages(envInt(env, "LARK_FETCH_CONTEXT_MESSAGES", 15)),
+    fetchContextMessages: clampFetchContextMessages(envInt(env, "LARK_FETCH_CONTEXT_MESSAGES", 20)),
     runTtlMs: envInt(env, "RUN_TTL_MS", 10 * 60 * 1000),
     staleEventMs: envInt(env, "STALE_EVENT_MS", 30 * 60 * 1000),
     maxTriggerBytes: envInt(env, "GROKBOT_MAX_TRIGGER_BYTES", 32_768),
+    webhookPreviewBytes: clampWebhookPreviewBytes(envInt(env, "GROKBOT_WEBHOOK_PREVIEW_BYTES", 3500)),
+    maxContextBytes: clampMaxContextBytes(envInt(env, "GROKBOT_MAX_CONTEXT_BYTES", 65_536)),
     notifyAliases: parseNotifyAliases(env.NOTIFY_ALIASES),
     pseudonymizeUsers: pseudonymize ?? true,
   };
@@ -181,6 +185,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
 export function clampFetchContextMessages(value: number): number {
   if (!Number.isFinite(value) || value <= 0) return 0;
   return Math.min(50, Math.floor(value));
+}
+
+export function clampWebhookPreviewBytes(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 3500;
+  return Math.min(4000, Math.max(1500, Math.floor(value)));
+}
+
+export function clampMaxContextBytes(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 65_536;
+  return Math.min(262_144, Math.max(4096, Math.floor(value)));
 }
 
 export function parseAckReactionEmoji(env: NodeJS.ProcessEnv = process.env): string | null {
