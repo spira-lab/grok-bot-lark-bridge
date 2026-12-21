@@ -17,6 +17,24 @@ export const MAX_RESOURCE_BYTES = 20 * 1024 * 1024;
 const THREAD_PAGE_SIZE = 50;
 const MAX_THREAD_PAGES = 20;
 
+type MarkdownPostLocale = {
+  title: string;
+  content: Array<Array<{ tag: "md"; text: string }>>;
+};
+
+/**
+ * Lark `im/v1` send and reply expect `content` as a JSON string.
+ * Both locales carry the same Markdown so either client language renders it.
+ * An empty title keeps the message a normal chat bubble.
+ */
+export function markdownPostContent(markdown: string): string {
+  const locale: MarkdownPostLocale = {
+    title: "",
+    content: [[{ tag: "md", text: markdown }]],
+  };
+  return JSON.stringify({ zh_cn: locale, en_us: locale });
+}
+
 type TokenCache = {
   token: string;
   expiresAt: number;
@@ -50,8 +68,8 @@ export class HttpLarkClient implements LarkClient {
     const ids: string[] = [];
     for (const chunk of chunkText(text)) {
       const body = await this.request(`/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/reply`, token, {
-        msg_type: "text",
-        content: JSON.stringify({ text: chunk }),
+        msg_type: "post",
+        content: markdownPostContent(chunk),
         reply_in_thread: replyInThread,
       });
       const id = messageIdFrom(body);
@@ -66,8 +84,8 @@ export class HttpLarkClient implements LarkClient {
     for (const chunk of chunkText(text)) {
       const body = await this.request(`/open-apis/im/v1/messages?receive_id_type=chat_id`, token, {
         receive_id: chatId,
-        msg_type: "text",
-        content: JSON.stringify({ text: chunk }),
+        msg_type: "post",
+        content: markdownPostContent(chunk),
       });
       const id = messageIdFrom(body);
       if (id) ids.push(id);

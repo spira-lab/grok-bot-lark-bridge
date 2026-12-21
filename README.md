@@ -59,6 +59,7 @@ Full design notes, contracts, and the phased roadmap live in [`ARCHITECTURE.md`]
 - Per-run capability tokens with constant-time verification
 - Proactive `POST /v1/notify` with HMAC, timestamp skew checks, nonce replay protection, and alias lookup
 - Authenticated `POST /v1/lark/images` and `POST /v1/lark/messages` for async follow-ups, thread replies, and screenshots after the per-run callback token expires
+- Outbound Markdown (callback `final` / `error`, notify, and `POST /v1/lark/messages`) is a Lark `post` with an `md` tag, so bold, code, links, and lists render in the chat bubble
 - Authenticated `GET /v1/lark/threads/:threadId/messages` and `GET /v1/lark/messages/:messageId/resources/:fileKey` to read a full thread, including `post` and image messages, and download attached images or files
 - Trigger payloads include `chat_id`, `message_id`, and `root_id` when present so a later routine can address the same chat or thread
 - Structured pino logs with secret redaction
@@ -182,6 +183,8 @@ Content-Type: application/json
 { "type": "final", "seq": 1, "markdown": "Here is the summary." }
 ```
 
+`final` and `error` replies are Lark rich-text posts (`msg_type: "post"`), so Markdown renders in a normal chat bubble. `content` is a JSON string with empty-title `zh_cn` and `en_us` locales. Each locale has one paragraph, `[{ "tag": "md", "text": "<markdown>" }]`. `reply_in_thread` is true when the inbound message belongs to a thread. Markdown longer than 3500 characters is split across messages. An `error` callback uses the same post shape with the text `Grok Bot error: <message>`. `POST /v1/notify` uses the same post body.
+
 Example silent callback:
 
 ```http
@@ -233,7 +236,7 @@ Content-Type: application/json
 
 `POST /v1/lark/images` also accepts a raw `image/png`, `image/jpeg`, `image/webp`, or `image/gif` body, with an optional `?filename=` query parameter. Images larger than 10 MB return HTTP 413. A successful upload returns `{ "image_key": "img_xxxxxxxx" }`.
 
-`POST /v1/lark/messages` needs `chat_id` or `reply_to_message_id`, plus `markdown` and/or up to 10 `image_keys`. When `reply_to_message_id` is set, `reply_in_thread` defaults to `true`. If `LARK_ALLOWED_CHATS` is non-empty, the resolved chat must be on that allowlist. A successful send returns `{ "ok": true, "message_ids": ["om_xxxxxxxx"] }`.
+`POST /v1/lark/messages` needs `chat_id` or `reply_to_message_id`, plus `markdown` and/or up to 10 `image_keys`. When `reply_to_message_id` is set, `reply_in_thread` defaults to `true`. If `LARK_ALLOWED_CHATS` is non-empty, the resolved chat must be on that allowlist. A successful send returns `{ "ok": true, "message_ids": ["om_xxxxxxxx"] }`. `markdown` uses the same `post` / `md` body as callback replies. Each `image_key` stays a separate `msg_type: "image"` message whose `content` is the JSON string `{ "image_key": "<key>" }`.
 
 Read a thread, then download an attached image with the same Bearer token:
 
