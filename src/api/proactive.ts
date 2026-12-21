@@ -105,7 +105,7 @@ export function registerProactiveRoutes(app: Hono, deps: ProactiveDeps): void {
   });
 }
 
-function authorizeProactive(
+export function authorizeProactive(
   config: BridgeConfig,
   authorization: string | undefined,
 ): { ok: true } | { ok: false; status: 401 | 503; error: string } {

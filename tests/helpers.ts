@@ -6,7 +6,15 @@ import { loadConfig, type BridgeConfig } from "../src/config.js";
 import { createLogger } from "../src/logger.js";
 import { RunManager } from "../src/runs/manager.js";
 import { openStore, type SqliteStore } from "../src/store/sqlite.js";
-import type { LarkClient, LarkHistoryMessage, LarkHistoryQuery, LarkImageUpload } from "../src/lark/types.js";
+import type {
+  LarkClient,
+  LarkHistoryMessage,
+  LarkHistoryQuery,
+  LarkImageUpload,
+  LarkResource,
+  LarkResourceType,
+  LarkThreadList,
+} from "../src/lark/types.js";
 
 export const TEST_TOKEN_KEY = "test-capability-token-key-32bytes!!";
 
@@ -71,6 +79,14 @@ export class MemoryLarkClient implements LarkClient {
       throw new Error("lark_api_failed");
     }
     return this.historyMessages.slice(-query.limit);
+  }
+
+  async listThreadMessages(): Promise<LarkThreadList> {
+    return { messages: [], hasMore: false };
+  }
+
+  async downloadMessageResource(_messageId: string, _fileKey: string, _type: LarkResourceType): Promise<LarkResource> {
+    return { bytes: Buffer.alloc(0), contentType: "application/octet-stream" };
   }
 }
 

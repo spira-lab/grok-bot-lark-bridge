@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { parseBearer, verifyNotifySignature } from "./auth/hmac.js";
 import { verifyCapabilityToken, verifyStoredTokenHash } from "./auth/capability.js";
+import { registerLarkReadRoutes } from "./api/lark-read.js";
 import { registerProactiveRoutes } from "./api/proactive.js";
 import { notifySchema, runEventSchema } from "./api/schemas.js";
 import { isGrokbotConfigured, isLarkConfigured, isNotifyConfigured, type BridgeConfig } from "./config.js";
@@ -234,6 +235,7 @@ export function createApp(deps: AppDeps): Hono {
   });
 
   registerProactiveRoutes(app, deps);
+  registerLarkReadRoutes(app, deps);
 
   app.notFound((c) => c.json({ ok: false, error: "not_found" }, 404));
   app.onError((error, c) => {

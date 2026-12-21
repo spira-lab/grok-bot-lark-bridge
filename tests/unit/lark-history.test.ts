@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createLogger } from "../../src/logger.js";
 import { HttpLarkClient } from "../../src/lark/client.js";
 import { chronologicalHistory, extractPostText, parseHistoryItems } from "../../src/lark/history.js";
+import { normalizeMessageEvent } from "../../src/lark/normalize.js";
 import { selectContextMessages } from "../../src/runs/manager.js";
 import { createTestRuntime, larkMessageEvent } from "../helpers.js";
 
@@ -137,6 +138,113 @@ describe("Lark chat and thread history", () => {
     await expect(client.listRecentMessages({ chatId: "oc_test_ops", threadId: null, limit: 15 })).rejects.toThrow(
       "lark_api_failed",
     );
+  });
+
+  it("turns post and image messages into readable context text with image markers", () => {
+    const directPost = {
+      title: "Launch",
+      content: [
+        [
+          { tag: "text", text: "see " },
+          { tag: "a", text: "notes", href: "https://example.invalid/notes" },
+          { tag: "at", user_id: "ou_test_alice", user_name: "Ada" },
+        ],
+        [{ tag: "img", image_key: "img_direct_1" }],
+      ],
+    };
+    const localePost = {
+      en_us: {
+        title: "English title",
+        content: [[{ tag: "text", text: "hello @_user_1" }, { tag: "img", image_key: "img_locale_en" }]],
+      },
+    };
+    const items = parseHistoryItems([
+      {
+        message_id: "om_test_image",
+        msg_type: "image",
+        create_time: "1700000001000",
+        sender: { id: "ou_test_alice", sender_type: "user" },
+        body: { content: JSON.stringify({ image_key: "img_only_1" }) },
+      },
+      {
+        message_id: "om_test_post",
+        msg_type: "post",
+        create_time: "1700000002000",
+        sender: { id: "ou_test_bob", sender_type: "user" },
+        body: { content: JSON.stringify(directPost) },
+      },
+      {
+        message_id: "om_test_locale",
+        msg_type: "post",
+        create_time: "1700000003000",
+        sender: { id: "ou_test_bob", sender_type: "user" },
+        mentions: [{ key: "@_user_1", name: "Ada" }],
+        body: { content: JSON.stringify(localePost) },
+      },
+    ]);
+
+    expect(items.map((item) => item.text)).toEqual([
+      "[image: img_only_1]",
+      "Launch see notes @Ada [image: img_direct_1]",
+      "English title hello @Ada [image: img_locale_en]",
+    ]);
+  });
+
+  it("extracts inbound post and image webhook text instead of raw JSON", () => {
+    const post = larkMessageEvent({
+      message_id: "om_test_post",
+      message_type: "post",
+      content: JSON.stringify({
+        zh_cn: {
+          title: "Locale title",
+          content: [[{ tag: "text", text: "locale body" }, { tag: "img", image_key: "img_locale_1" }]],
+        },
+        en_us: {
+          title: "Ignored title",
+          content: [[{ tag: "img", image_key: "img_locale_en" }]],
+        },
+      }),
+    });
+    const image = larkMessageEvent({
+      message_id: "om_test_image",
+      message_type: "image",
+      content: JSON.stringify({ image_key: "img_only_1" }),
+    });
+
+    expect(normalizeMessageEvent(post, "ou_test_bot")?.text).toBe("Locale title locale body [image: img_locale_1]");
+    expect(normalizeMessageEvent(image, "ou_test_bot")?.text).toBe("[image: img_only_1]");
+  });
+
+  it("puts readable post text and image markers on the inbound trigger payload", async () => {
+    const bodies: string[] = [];
+    const runtime = createTestRuntime({}, async (_input, init) => {
+      bodies.push(String(init?.body ?? ""));
+      return new Response(null, { status: 204 });
+    });
+    const event = larkMessageEvent({
+      message_id: "om_test_post_dm",
+      message_type: "post",
+      content: JSON.stringify({
+        title: "Status",
+        content: [[{ tag: "text", text: "deploy failed" }, { tag: "img", image_key: "img_inbound_1" }]],
+      }),
+    });
+    event.header.event_id = "evt_post_inbound";
+
+    await runtime.app.request("/lark/events", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(event),
+    });
+
+    const started = Date.now();
+    while (bodies.length < 1 && Date.now() - started < 3000) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+
+    const payload = JSON.parse(bodies[0] ?? "{}") as { message: { text: string } };
+    expect(payload.message.text).toBe("Status deploy failed [image: img_inbound_1]");
+    runtime.store.close();
   });
 
   it("deduplicates the triggering message and pseudonymizes sender ids", () => {
