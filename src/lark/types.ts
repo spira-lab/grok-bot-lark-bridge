@@ -32,4 +32,5 @@ export type NormalizedMessage = {
 export type LarkClient = {
   replyText(messageId: string, text: string, replyInThread: boolean): Promise<void>;
   sendText(chatId: string, text: string, threadId?: string | null): Promise<void>;
+  addReaction(messageId: string, emojiType: string): Promise<void>;
 };

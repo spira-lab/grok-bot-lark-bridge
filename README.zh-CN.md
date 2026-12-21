@@ -12,7 +12,7 @@ Lark 要求尽快确认事件。Grok Bot 的 webhook 触发是异步的：POST �
 
 1. 通过 HTTP（`POST /lark/events`）或可选的 WebSocket 接收 Lark 事件。
 2. 校验、去重，并执行默认拒绝的白名单策略。
-3. 立即向 Lark 返回确认。
+3. 立即向 Lark 返回确认，并可在用户消息上添加表情回应。
 4. 向 Grok Bot 发送带签名的触发请求，包含最新消息、精简的近期上下文、回调 URL 和单次运行能力令牌。
 5. 接收 `progress` / `delta` / `final` / `error` 回调，并把回复发回 Lark。
 6. 接收带 HMAC 签名的主动通知，目标只能是已登记的别名。
@@ -42,6 +42,7 @@ flowchart LR
 - 支持 Lark URL 校验、verification token、可选 encrypt key 签名和 AES 解密
 - 用 SQLite 做事件去重和近期会话历史
 - 对用户、群聊和管理员执行默认拒绝白名单
+- 用 Lark 表情回应确认收到消息（默认 `OnIt`），不再发送文本确认
 - Grok Bot 触发请求使用 Stripe 风格签名（`t=<unix_sec>,v1=<hex_hmac>`）
 - 单次运行能力令牌，校验使用恒定时间比较
 - `POST /v1/notify` 支持 HMAC、时间戳偏移检查、nonce 防重放和别名查找
@@ -52,7 +53,7 @@ flowchart LR
 ## 在 Railway 上部署
 
 1. 用本仓库创建 Railway 项目。Railway 会构建根目录的 `Dockerfile`。
-2. 挂载一块路径为 `/data` 的 **volume**。
+2. 挂载一块路径为 `/data` 的 **volume**。容器入口脚本会修正 volume 权限，然后降权到非特权用户 `bridge`，因此不需要手动设置 `RAILWAY_RUN_UID=0`。
 3. 设置变量（密钥请密封保存）：
 
    | 变量 | 示例 |
@@ -126,12 +127,13 @@ pnpm dev
 ### Lark 开放平台
 
 1. 创建企业自建应用，并启用机器人能力。
-2. 开通私聊和群聊所需的收发消息权限。
+2. 开通私聊和群聊所需的收发消息权限，以及添加消息表情回应的权限。
 3. 在 Railway / Fly.io 上选择 **HTTP 事件订阅**。
 4. 把请求地址设为 `https://<your-app-domain>/lark/events`。
 5. 把 verification token（如果启用了加密，再加上 encrypt key）写入桥接服务变量。
 6. 订阅 `im.message.receive_v1`。
 7. 把机器人拉进测试会话，再把对应的用户或群 id 写入 `LARK_ALLOWED_USERS` 或 `LARK_ALLOWED_CHATS`。未列入白名单的会话会被拒绝。
+8. 如果还不知道发送者的 `open_id`，把 `LOG_LEVEL` 设为 `debug`，给机器人发一条私聊，然后在日志里查找 `allowlist denial identifiers`。info 级别日志仍会脱敏，不会输出这些 id。
 
 `LARK_INGRESS=ws` 会按配置启用 WebSocket 适配器，适合 NAT 或本地环境。Railway 和 Fly.io 上的生产部署应使用 HTTP。
 
@@ -184,6 +186,8 @@ Content-Type: application/json
 | `LARK_ALLOWED_USERS` | 私聊白名单 | 否 |
 | `LARK_ALLOWED_CHATS` | 群聊白名单 | 否 |
 | `LARK_ADMINS` | 管理员 open id | 否 |
+| `LARK_ACK_REACTION_EMOJI` | 确认表情的 `emoji_type`（`OnIt`、`THUMBSUP`、`DONE`、`OK`）。设为 `off` 或留空可关闭 | 否 |
+| `LOG_LEVEL` | pino 日志级别。设为 `debug` 可打印白名单拒绝时的 id | 否 |
 | `GROKBOT_WEBHOOK_URL` | 例程 webhook URL | 按密钥对待 |
 | `GROKBOT_SENDER_SECRET` | 触发请求 HMAC 密钥 | 是 |
 | `GROKBOT_SIGNATURE_HEADER` | 触发签名请求头名称 | 否 |

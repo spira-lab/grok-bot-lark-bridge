@@ -50,6 +50,7 @@ export type BridgeConfig = {
   allowedChats: string[];
   admins: string[];
   requireMention: boolean;
+  ackReactionEmoji: string | null;
   grokbotWebhookUrl: string;
   grokbotSenderSecret: string;
   grokbotSenderSecretNext: string;
@@ -150,6 +151,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
     allowedChats: csv.parse(env.LARK_ALLOWED_CHATS),
     admins: csv.parse(env.LARK_ADMINS),
     requireMention: requireMention ?? true,
+    ackReactionEmoji: parseAckReactionEmoji(env),
     grokbotWebhookUrl: envString(env, "GROKBOT_WEBHOOK_URL"),
     grokbotSenderSecret: envString(env, "GROKBOT_SENDER_SECRET"),
     grokbotSenderSecretNext: envString(env, "GROKBOT_SENDER_SECRET_NEXT"),
@@ -172,6 +174,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
 
   mkdirSync(dirname(config.sqlitePath), { recursive: true });
   return config;
+}
+
+export function parseAckReactionEmoji(env: NodeJS.ProcessEnv = process.env): string | null {
+  if (!Object.prototype.hasOwnProperty.call(env, "LARK_ACK_REACTION_EMOJI")) {
+    return "OnIt";
+  }
+  const raw = env.LARK_ACK_REACTION_EMOJI?.trim() ?? "";
+  if (!raw || raw.toLowerCase() === "off") return null;
+  // Official Lark reaction types include OnIt, THUMBSUP, DONE, and OK.
+  // EYES is not a valid emoji_type; map the common alias to OnIt.
+  if (raw.toUpperCase() === "EYES") return "OnIt";
+  return raw;
 }
 
 export function isLarkConfigured(config: BridgeConfig): boolean {

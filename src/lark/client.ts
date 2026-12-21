@@ -41,6 +41,13 @@ export class HttpLarkClient implements LarkClient {
     }
   }
 
+  async addReaction(messageId: string, emojiType: string): Promise<void> {
+    const token = await this.tenantToken();
+    await this.request(`/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/reactions`, token, {
+      reaction_type: { emoji_type: emojiType },
+    });
+  }
+
   private async tenantToken(): Promise<string> {
     const now = Date.now();
     if (this.cache && this.cache.expiresAt - 60_000 > now) return this.cache.token;
@@ -89,6 +96,7 @@ export class HttpLarkClient implements LarkClient {
 export class NoopLarkClient implements LarkClient {
   async replyText(): Promise<void> {}
   async sendText(): Promise<void> {}
+  async addReaction(): Promise<void> {}
 }
 
 export function chunkText(text: string, max = 3500): string[] {

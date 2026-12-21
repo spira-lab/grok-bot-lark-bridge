@@ -18,7 +18,7 @@ Root `railway.toml` records these values. Railway Config as Code is deprecated f
 ## Steps
 
 1. Create a Railway project and deploy this repository.
-2. Attach a volume mounted at `/data`.
+2. Attach a volume mounted at `/data`. The image entrypoint chowns the volume and drops privileges; do not set `RAILWAY_RUN_UID=0`.
 3. Set variables from `.env.example`. Mark secrets as sealed. Set `BRIDGE_PUBLIC_URL` to the generated HTTPS domain and `BRIDGE_DATA_DIR=/data`.
 4. Generate a public domain.
 5. Confirm `GET https://<your-app-domain>/healthz` returns HTTP 200.

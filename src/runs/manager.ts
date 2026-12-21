@@ -39,6 +39,15 @@ export class RunManager {
     const decision = evaluateAccess(config, message);
     if (!decision.allow) {
       logger.info({ eventId: message.eventId, reason: decision.reason }, "Lark event denied by allowlist");
+      logger.debug(
+        {
+          eventId: message.eventId,
+          reason: decision.reason,
+          senderOpenId: message.senderOpenId,
+          ...(message.chatType === "group" ? { chatId: message.chatId } : {}),
+        },
+        "allowlist denial identifiers",
+      );
       if (decision.hint) {
         try {
           await lark.replyText(message.messageId, decision.hint, Boolean(message.threadId));
@@ -58,6 +67,7 @@ export class RunManager {
     }
 
     store.appendTurn(scope.scopeId, "user", message.text, now);
+    await this.ackWithReaction(message);
 
     const active = store.activeRunForScope(scope.scopeId);
     if (active) {
@@ -131,12 +141,6 @@ export class RunManager {
       error: null,
     });
 
-    try {
-      await lark.replyText(message.messageId, "Got it — working on a reply.", Boolean(message.threadId));
-    } catch (error) {
-      logger.warn({ err: error, runId }, "failed to send acknowledgement");
-    }
-
     if (!config.grokbotWebhookUrl) {
       store.updateRun(runId, { status: "failed", error: "grokbot_not_configured" });
       await lark.replyText(message.messageId, "Grok Bot is not configured on this bridge yet.", Boolean(message.threadId));
@@ -194,6 +198,16 @@ export class RunManager {
 
     store.updateRun(runId, { status: "running" });
     logger.info({ runId, scopeId }, "Grok Bot webhook trigger accepted");
+  }
+
+  private async ackWithReaction(message: NormalizedMessage): Promise<void> {
+    const emoji = this.deps.config.ackReactionEmoji;
+    if (!emoji) return;
+    try {
+      await this.deps.lark.addReaction(message.messageId, emoji);
+    } catch (error) {
+      this.deps.logger.warn({ err: error, messageId: message.messageId }, "failed to add Lark ack reaction");
+    }
   }
 
   private now(): number {

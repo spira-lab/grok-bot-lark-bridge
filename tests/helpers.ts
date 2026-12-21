@@ -13,6 +13,8 @@ export const TEST_TOKEN_KEY = "test-capability-token-key-32bytes!!";
 export class MemoryLarkClient implements LarkClient {
   replies: Array<{ messageId: string; text: string; replyInThread: boolean }> = [];
   sent: Array<{ chatId: string; text: string; threadId?: string | null }> = [];
+  reactions: Array<{ messageId: string; emojiType: string }> = [];
+  failReaction = false;
 
   async replyText(messageId: string, text: string, replyInThread: boolean): Promise<void> {
     this.replies.push({ messageId, text, replyInThread });
@@ -20,6 +22,13 @@ export class MemoryLarkClient implements LarkClient {
 
   async sendText(chatId: string, text: string, threadId?: string | null): Promise<void> {
     this.sent.push({ chatId, text, threadId });
+  }
+
+  async addReaction(messageId: string, emojiType: string): Promise<void> {
+    if (this.failReaction) {
+      throw new Error("reaction_failed");
+    }
+    this.reactions.push({ messageId, emojiType });
   }
 }
 

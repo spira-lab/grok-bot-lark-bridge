@@ -80,10 +80,14 @@ describe("end-to-end fake Lark ↔ fake Grok Bot", () => {
     expect(callback.status).toBe(200);
 
     const replyStarted = Date.now();
-    while (runtime.lark.replies.length < 2 && Date.now() - replyStarted < 3000) {
+    while (runtime.lark.replies.length < 1 && Date.now() - replyStarted < 3000) {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
-    expect(runtime.lark.replies.some((reply) => reply.text.includes("Hello from Grok Bot"))).toBe(true);
+    expect(runtime.lark.reactions).toEqual([{ messageId: "om_test_1", emojiType: "OnIt" }]);
+    expect(runtime.lark.replies).toEqual([
+      { messageId: "om_test_1", text: "Hello from Grok Bot", replyInThread: false },
+    ]);
+    expect(runtime.lark.replies.some((reply) => reply.text.includes("Got it"))).toBe(false);
 
     bridge.close();
     grok.close();

@@ -12,7 +12,7 @@ Lark expects a fast acknowledgement. Grok Bot webhook triggers are asynchronous:
 
 1. Receives Lark events over HTTP (`POST /lark/events`) or optional WebSocket ingress.
 2. Verifies, deduplicates, and applies a default-deny allowlist.
-3. Acknowledges Lark immediately.
+3. Acknowledges Lark immediately, then adds an optional emoji reaction on the user's message.
 4. POSTs a signed trigger to Grok Bot with the latest message, compact recent history, a callback URL, and a per-run capability token.
 5. Accepts `progress` / `delta` / `final` / `error` callbacks and replies in Lark.
 6. Accepts HMAC-signed proactive notifications addressed to destination aliases.
@@ -42,6 +42,7 @@ Full design notes, contracts, and the phased roadmap live in [`ARCHITECTURE.md`]
 - Lark URL verification, verification-token checks, optional encrypt-key signatures, and AES payload decryption
 - SQLite event deduplication and recent thread history
 - Default-deny allowlists for users, chats, and admins
+- Lark emoji reaction acknowledgement (`OnIt` by default) instead of a text ack message
 - Stripe-style Grok Bot trigger signatures (`t=<unix_sec>,v1=<hex_hmac>`)
 - Per-run capability tokens with constant-time verification
 - Proactive `POST /v1/notify` with HMAC, timestamp skew checks, nonce replay protection, and alias lookup
@@ -52,7 +53,7 @@ Full design notes, contracts, and the phased roadmap live in [`ARCHITECTURE.md`]
 ## Deploy on Railway
 
 1. Create a new Railway project from this repository. Railway builds the root `Dockerfile`.
-2. Attach a **volume** mounted at `/data`.
+2. Attach a **volume** mounted at `/data`. The container entrypoint fixes volume ownership and then drops to the unprivileged `bridge` user, so you do not need `RAILWAY_RUN_UID=0`.
 3. Set variables (seal the secrets):
 
    | Variable | Example |
@@ -126,12 +127,13 @@ SQLite defaults to `/data/bridge.db` when `/data` is writable, otherwise `./data
 ### Lark Open Platform
 
 1. Create a custom Lark app and enable the bot capability.
-2. Grant message receive/send scopes needed for DMs and groups.
+2. Grant message receive/send scopes needed for DMs and groups, plus permission to add message reactions.
 3. Choose **HTTP event subscription** for Railway/Fly.io.
 4. Set the request URL to `https://<your-app-domain>/lark/events`.
 5. Copy the verification token (and encrypt key, if you enable encryption) into the bridge variables.
 6. Subscribe to `im.message.receive_v1`.
 7. Add the bot to a test chat, then put that user or chat id on `LARK_ALLOWED_USERS` or `LARK_ALLOWED_CHATS`. Unlisted chats are denied.
+8. If you do not yet know the sender `open_id`, set `LOG_LEVEL=debug`, send the bot a DM, and look for `allowlist denial identifiers` in the logs. Info-level logs stay redacted and omit those ids.
 
 `LARK_INGRESS=ws` keeps the WebSocket adapter wired behind config for NAT/local setups. Production on Railway and Fly.io should use HTTP.
 
@@ -184,6 +186,8 @@ Content-Type: application/json
 | `LARK_ALLOWED_USERS` | DM allowlist | no |
 | `LARK_ALLOWED_CHATS` | Group allowlist | no |
 | `LARK_ADMINS` | Admin open ids | no |
+| `LARK_ACK_REACTION_EMOJI` | Ack reaction `emoji_type` (`OnIt`, `THUMBSUP`, `DONE`, `OK`). `off` or empty disables it | no |
+| `LOG_LEVEL` | pino level. Use `debug` to print allowlist denial ids | no |
 | `GROKBOT_WEBHOOK_URL` | Routine webhook URL | treat as secret |
 | `GROKBOT_SENDER_SECRET` | Trigger HMAC secret | yes |
 | `GROKBOT_SIGNATURE_HEADER` | Trigger signature header name | no |
