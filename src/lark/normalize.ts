@@ -1,10 +1,8 @@
+import { readableMessageText, type Mention } from "./content.js";
 import type { LarkEventEnvelope, NormalizedMessage } from "./types.js";
 
-export type Mention = {
-  key?: string;
-  name?: string;
-  id?: { open_id?: string; user_id?: string } | string;
-};
+export type { Mention } from "./content.js";
+export { extractText } from "./content.js";
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" ? (value as Record<string, unknown>) : undefined;
@@ -12,22 +10,6 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 
 function asString(value: unknown): string {
   return typeof value === "string" ? value : "";
-}
-
-export function extractText(content: string, mentions: Mention[]): string {
-  let text = content;
-  try {
-    const parsed = JSON.parse(content) as { text?: string };
-    if (typeof parsed.text === "string") text = parsed.text;
-  } catch {
-    // content may already be plain text
-  }
-  for (const mention of mentions) {
-    if (mention.key) {
-      text = text.replaceAll(mention.key, "").trim();
-    }
-  }
-  return text.replace(/\s+/g, " ").trim();
 }
 
 export function normalizeMessageEvent(envelope: LarkEventEnvelope, botOpenId: string): NormalizedMessage | undefined {
@@ -43,7 +25,8 @@ export function normalizeMessageEvent(envelope: LarkEventEnvelope, botOpenId: st
   const chatTypeRaw = asString(message.chat_type);
   const chatType = chatTypeRaw === "p2p" ? "p2p" : "group";
   const senderOpenId = asString(senderId?.open_id) || asString(sender?.open_id);
-  const text = extractText(asString(message.content), mentions);
+  const msgType = asString(message.message_type) || asString(message.msg_type);
+  const text = readableMessageText(msgType, asString(message.content), mentions);
   const mentionedBot = mentions.some((mention) => {
     const openId = typeof mention.id === "string" ? mention.id : mention.id?.open_id;
     if (botOpenId && openId) return openId === botOpenId;

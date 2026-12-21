@@ -16,7 +16,7 @@ Lark expects a fast acknowledgement. Grok Bot webhook triggers are asynchronous:
 4. POSTs a signed trigger to Grok Bot with a compact webhook preview, a callback URL, a context URL, and a per-run capability token. The full chat/thread snapshot stays on the bridge.
 5. Accepts `progress` / `delta` / `final` / `error` / `no_reply` callbacks and replies in Lark when a response is warranted. Grok Bot can also `GET /v1/runs/:id/context` with the same capability token when the webhook preview is truncated.
 6. Accepts HMAC-signed proactive notifications addressed to destination aliases.
-7. Accepts Bearer-authenticated proactive Lark image uploads and follow-up messages, including thread replies, after a run's short-lived callback token has expired.
+7. Accepts Bearer-authenticated proactive Lark image uploads and follow-up messages, including thread replies, after a run's short-lived callback token has expired. The same token can read a full Lark thread and download message images or files.
 
 The service is one Node 22 process (TypeScript, Hono, SQLite, pino) packaged as a single container. Reference deployments are Railway and Fly.io.
 
@@ -34,6 +34,8 @@ flowchart LR
   Routine --> Notify["POST /v1/notify"]
   Routine --> Proactive["POST /v1/lark/messages"]
   Routine --> Images["POST /v1/lark/images"]
+  Routine --> ThreadRead["GET /v1/lark/threads/:id/messages"]
+  Routine --> Resource["GET /v1/lark/messages/:id/resources/:key"]
   Callback --> Reply["Reply in Lark"]
   Notify --> Reply
   Proactive --> Reply
@@ -57,6 +59,7 @@ Full design notes, contracts, and the phased roadmap live in [`ARCHITECTURE.md`]
 - Per-run capability tokens with constant-time verification
 - Proactive `POST /v1/notify` with HMAC, timestamp skew checks, nonce replay protection, and alias lookup
 - Authenticated `POST /v1/lark/images` and `POST /v1/lark/messages` for async follow-ups, thread replies, and screenshots after the per-run callback token expires
+- Authenticated `GET /v1/lark/threads/:threadId/messages` and `GET /v1/lark/messages/:messageId/resources/:fileKey` to read a full thread, including `post` and image messages, and download attached images or files
 - Trigger payloads include `chat_id`, `message_id`, and `root_id` when present so a later routine can address the same chat or thread
 - Structured pino logs with secret redaction
 - Fail-closed unconfigured routes without crashing the process
@@ -203,7 +206,7 @@ Content-Type: application/json
 
 ### Async follow-ups after the callback token expires
 
-Set `BRIDGE_PROACTIVE_TOKEN` to enable `POST /v1/lark/images` and `POST /v1/lark/messages`. Store the same value as a routine secret. When the variable is empty, both routes return HTTP 503. Call them with `Authorization: Bearer <BRIDGE_PROACTIVE_TOKEN>`.
+Set `BRIDGE_PROACTIVE_TOKEN` to enable the proactive Lark routes below. Store the same value as a routine secret. When the variable is empty, these routes return HTTP 503. Call them with `Authorization: Bearer <BRIDGE_PROACTIVE_TOKEN>`. A missing or invalid token returns HTTP 401.
 
 Upload a screenshot, then reply in the original thread:
 
@@ -232,6 +235,50 @@ Content-Type: application/json
 
 `POST /v1/lark/messages` needs `chat_id` or `reply_to_message_id`, plus `markdown` and/or up to 10 `image_keys`. When `reply_to_message_id` is set, `reply_in_thread` defaults to `true`. If `LARK_ALLOWED_CHATS` is non-empty, the resolved chat must be on that allowlist. A successful send returns `{ "ok": true, "message_ids": ["om_xxxxxxxx"] }`.
 
+Read a thread, then download an attached image with the same Bearer token:
+
+```http
+GET /v1/lark/threads/omt_xxxxxxxx/messages?limit=100
+Authorization: Bearer <BRIDGE_PROACTIVE_TOKEN>
+```
+
+```http
+GET /v1/lark/messages/om_xxxxxxxx/resources/img_xxxxxxxx?type=image
+Authorization: Bearer <BRIDGE_PROACTIVE_TOKEN>
+```
+
+`GET /v1/lark/threads/:threadId/messages` lists the thread from oldest to newest. `limit` is a positive integer, defaults to `100`, and is capped at `200`. The bridge pages Lark `GET /open-apis/im/v1/messages` with `container_id_type=thread`, `page_size=50`, and `sort_type=ByCreateTimeAsc` until the page is exhausted or `limit` messages are collected. A successful response looks like:
+
+```json
+{
+  "ok": true,
+  "thread_id": "omt_xxxxxxxx",
+  "has_more": false,
+  "messages": [
+    {
+      "message_id": "om_xxxxxxxx",
+      "root_id": "om_xxxxxxxx",
+      "parent_id": "",
+      "thread_id": "omt_xxxxxxxx",
+      "chat_id": "oc_xxxxxxxx",
+      "msg_type": "post",
+      "create_time": "1700000000000",
+      "sender_id": "ou_xxxxxxxx",
+      "sender_type": "user",
+      "text": "Status deploy failed",
+      "image_keys": ["img_xxxxxxxx"],
+      "file_keys": []
+    }
+  ]
+}
+```
+
+`text` is plain text. For `post` messages it includes the title, paragraph text, link text, and mentions, whether the body is `{ "title", "content" }` or wrapped in a locale such as `en_us`. Image messages leave `text` empty and list every `image_key` in `image_keys`. `file` and `media` messages list `file_key` values in `file_keys`. If `LARK_ALLOWED_CHATS` is non-empty and a returned message carries a `chat_id` outside that list, the route returns HTTP 403 `{ "ok": false, "error": "chat_not_allowed" }`.
+
+`GET /v1/lark/messages/:messageId/resources/:fileKey` downloads one message image or file from Lark. `type` defaults to `image` and may also be `file`; any other value returns HTTP 400 `{ "ok": false, "error": "invalid_type" }`. `messageId` and `fileKey` must be single path tokens. The response is the raw bytes with the upstream `Content-Type`, or `application/octet-stream` when Lark omits one. Bodies larger than 20 MB return HTTP 413. Lark errors return JSON `{ "ok": false, "error": "lark_api_failed" }` with the upstream 4xx status, or HTTP 502 when Lark fails with a 5xx.
+
+Inbound webhook `message.text` and fetched `context_messages` use the same `post` extractor. When a message contains images, those fields also append `[image: <image_key>]` so the routine can see screenshots without a second request. The thread-read endpoint keeps `text` and `image_keys` separate.
+
 ## Environment variables
 
 | Variable | Purpose | Secret |
@@ -258,7 +305,7 @@ Content-Type: application/json
 | `GROKBOT_SIGNATURE_HEADER` | Trigger signature header name | no |
 | `GROKBOT_CALLBACK_SECRET` | Notify HMAC secret | yes |
 | `BRIDGE_TOKEN_KEY` | Capability-token signing key | yes |
-| `BRIDGE_PROACTIVE_TOKEN` | Optional Bearer token for `POST /v1/lark/images` and `POST /v1/lark/messages`. Empty disables those routes with HTTP 503 | yes |
+| `BRIDGE_PROACTIVE_TOKEN` | Optional Bearer token for `POST /v1/lark/images`, `POST /v1/lark/messages`, `GET /v1/lark/threads/:threadId/messages`, and `GET /v1/lark/messages/:messageId/resources/:fileKey`. Empty disables those routes with HTTP 503 | yes |
 | `GROKBOT_WEBHOOK_PREVIEW_BYTES` | Maximum outbound webhook preview size. Default `3500`, kept under Grok Bot's ~4 KB `<webhook_event>` cap. Oldest `context_messages` are dropped first, then `history.turns`, then long `message.text` | no |
 | `GROKBOT_MAX_CONTEXT_BYTES` | Maximum stored full-context snapshot size for `GET /v1/runs/:id/context`. Default `65536` | no |
 | `GROKBOT_MAX_TRIGGER_BYTES` | Legacy trigger-size knob retained for compatibility. Webhook previews use `GROKBOT_WEBHOOK_PREVIEW_BYTES` | no |
@@ -272,7 +319,7 @@ See [`.env.example`](./.env.example) for placeholders.
 - Secrets stay in platform variables. They do not belong in git, TOML, or Compose files.
 - `/healthz` exposes configuration booleans only.
 - Unconfigured Lark, notify, and proactive routes return 503; the process stays up.
-- Proactive Lark routes require `Authorization: Bearer <BRIDGE_PROACTIVE_TOKEN>` and fail closed when that token is unset.
+- Proactive Lark send and read routes require `Authorization: Bearer <BRIDGE_PROACTIVE_TOKEN>` and fail closed when that token is unset.
 - Logs redact authorization headers and token fields.
 - See [`SECURITY.md`](./SECURITY.md).
 
@@ -286,7 +333,7 @@ pnpm build
 pnpm start
 ```
 
-Tests cover `/healthz`, Lark URL verification and dedup, HMAC signing, capability tokens, SQLite, selective ack reactions, `no_reply` completion, group/thread history fetching, webhook preview budgeting, `GET /v1/runs/:id/context`, proactive Lark image uploads and messages, and a fake Lark ↔ fake Grok Bot callback flow.
+Tests cover `/healthz`, Lark URL verification and dedup, HMAC signing, capability tokens, SQLite, selective ack reactions, `no_reply` completion, group/thread history fetching, `post` and image text extraction, webhook preview budgeting, `GET /v1/runs/:id/context`, proactive Lark image uploads and messages, thread reads, message resource downloads, and a fake Lark ↔ fake Grok Bot callback flow.
 
 ## License
 

@@ -50,6 +50,33 @@ export type LarkHistoryMessage = {
   createTimeMs: number;
 };
 
+export type LarkThreadMessage = {
+  messageId: string;
+  rootId: string;
+  parentId: string;
+  threadId: string;
+  chatId: string;
+  msgType: string;
+  createTime: string;
+  senderId: string;
+  senderType: string;
+  text: string;
+  imageKeys: string[];
+  fileKeys: string[];
+};
+
+export type LarkThreadList = {
+  messages: LarkThreadMessage[];
+  hasMore: boolean;
+};
+
+export type LarkResource = {
+  bytes: Buffer;
+  contentType: string;
+};
+
+export type LarkResourceType = "image" | "file";
+
 export type LarkClient = {
   replyText(messageId: string, text: string, replyInThread: boolean): Promise<string[]>;
   sendText(chatId: string, text: string, threadId?: string | null): Promise<string[]>;
@@ -58,4 +85,6 @@ export type LarkClient = {
   uploadImage(input: LarkImageUpload): Promise<string>;
   addReaction(messageId: string, emojiType: string): Promise<void>;
   listRecentMessages(query: LarkHistoryQuery): Promise<LarkHistoryMessage[]>;
+  listThreadMessages(threadId: string, limit: number): Promise<LarkThreadList>;
+  downloadMessageResource(messageId: string, fileKey: string, type: LarkResourceType): Promise<LarkResource>;
 };

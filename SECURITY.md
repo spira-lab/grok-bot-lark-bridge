@@ -36,7 +36,7 @@ Grok Bot never receives the Lark App Secret, tenant access token, or encrypt key
 - Unconfigured Lark, notify, or proactive routes fail closed with HTTP 503. The process stays up so platform health checks can pass on first deploy.
 - Inbound Lark events are default-deny until users or chats are allowlisted.
 - `/v1/notify` requires HMAC, timestamp skew checks, and nonce replay protection.
-- `/v1/lark/images` and `/v1/lark/messages` require `BRIDGE_PROACTIVE_TOKEN` Bearer auth with constant-time comparison. When `LARK_ALLOWED_CHATS` is set, proactive sends are limited to those chats.
+- `/v1/lark/images`, `/v1/lark/messages`, `/v1/lark/threads/:threadId/messages`, and `/v1/lark/messages/:messageId/resources/:fileKey` require `BRIDGE_PROACTIVE_TOKEN` Bearer auth with constant-time comparison. When `LARK_ALLOWED_CHATS` is set, proactive sends and thread reads are limited to those chats.
 
 ## Supported versions
 

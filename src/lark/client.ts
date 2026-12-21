@@ -1,6 +1,21 @@
 import type { Logger } from "../logger.js";
+import { parseThreadMessage } from "./content.js";
+import { LarkApiError, LarkPayloadTooLargeError } from "./errors.js";
 import { chronologicalHistory, parseHistoryItems } from "./history.js";
-import type { LarkClient, LarkHistoryMessage, LarkHistoryQuery, LarkImageUpload } from "./types.js";
+import type {
+  LarkClient,
+  LarkHistoryMessage,
+  LarkHistoryQuery,
+  LarkImageUpload,
+  LarkResource,
+  LarkResourceType,
+  LarkThreadList,
+  LarkThreadMessage,
+} from "./types.js";
+
+export const MAX_RESOURCE_BYTES = 20 * 1024 * 1024;
+const THREAD_PAGE_SIZE = 50;
+const MAX_THREAD_PAGES = 20;
 
 type TokenCache = {
   token: string;
@@ -119,6 +134,90 @@ export class HttpLarkClient implements LarkClient {
     return chronologicalHistory(parseHistoryItems(data?.items)).slice(-limit);
   }
 
+  async listThreadMessages(threadId: string, limit: number): Promise<LarkThreadList> {
+    const capped = Math.min(200, Math.max(1, Math.floor(limit)));
+    const token = await this.tenantToken();
+    const messages: LarkThreadMessage[] = [];
+    const seenTokens = new Set<string>();
+    let pageToken = "";
+    let hasMore = false;
+
+    for (let page = 0; page < MAX_THREAD_PAGES && messages.length < capped; page += 1) {
+      const params = new URLSearchParams({
+        container_id_type: "thread",
+        container_id: threadId,
+        page_size: String(THREAD_PAGE_SIZE),
+        sort_type: "ByCreateTimeAsc",
+      });
+      if (pageToken) params.set("page_token", pageToken);
+      const body = await this.getJson(`/open-apis/im/v1/messages?${params.toString()}`, token);
+      const data = asData(body);
+      const items = Array.isArray(data?.items) ? data.items : [];
+      const upstreamHasMore = data?.has_more === true;
+      const nextToken = typeof data?.page_token === "string" ? data.page_token : "";
+
+      let index = 0;
+      for (; index < items.length && messages.length < capped; index += 1) {
+        const parsed = parseThreadMessage(items[index]);
+        if (parsed) messages.push(parsed);
+      }
+
+      if (messages.length >= capped) {
+        hasMore = index < items.length || upstreamHasMore;
+        break;
+      }
+
+      hasMore = upstreamHasMore;
+      if (!upstreamHasMore || !nextToken || seenTokens.has(nextToken)) break;
+      seenTokens.add(nextToken);
+      pageToken = nextToken;
+    }
+
+    return { messages, hasMore };
+  }
+
+  async downloadMessageResource(messageId: string, fileKey: string, type: LarkResourceType): Promise<LarkResource> {
+    const token = await this.tenantToken();
+    const path = `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/resources/${encodeURIComponent(fileKey)}?type=${encodeURIComponent(type)}`;
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.apiBase}${path}`, {
+        method: "GET",
+        headers: { authorization: `Bearer ${token}` },
+      });
+    } catch (error) {
+      this.logger.warn({ err: error, path: "/open-apis/im/v1/messages/:message_id/resources/:file_key" }, "Lark API request failed");
+      throw new LarkApiError(502);
+    }
+
+    const declared = Number.parseInt(response.headers.get("content-length") ?? "", 10);
+    if (Number.isFinite(declared) && declared > MAX_RESOURCE_BYTES) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new LarkPayloadTooLargeError();
+    }
+
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (bytes.byteLength > MAX_RESOURCE_BYTES) throw new LarkPayloadTooLargeError();
+
+    const contentType = response.headers.get("content-type")?.trim() || "application/octet-stream";
+    const mediaType = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
+    const looksJson = mediaType === "application/json" || mediaType === "text/json";
+    if (!response.ok || looksJson) {
+      const parsed = parseJsonRecord(bytes);
+      const code = typeof parsed?.code === "number" ? parsed.code : undefined;
+      const failed = !response.ok || (code !== undefined && code !== 0);
+      if (failed) {
+        this.logger.warn(
+          { status: response.status, code, path: "/open-apis/im/v1/messages/:message_id/resources/:file_key" },
+          "Lark API request failed",
+        );
+        throw new LarkApiError(response.ok ? 502 : response.status, code);
+      }
+    }
+
+    return { bytes, contentType };
+  }
+
   private async tenantToken(): Promise<string> {
     const now = Date.now();
     if (this.cache && this.cache.expiresAt - 60_000 > now) return this.cache.token;
@@ -165,14 +264,20 @@ export class HttpLarkClient implements LarkClient {
   }
 
   private async getJson(path: string, token: string): Promise<unknown> {
-    const response = await this.fetchImpl(`${this.apiBase}${path}`, {
-      method: "GET",
-      headers: { authorization: `Bearer ${token}` },
-    });
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.apiBase}${path}`, {
+        method: "GET",
+        headers: { authorization: `Bearer ${token}` },
+      });
+    } catch (error) {
+      this.logger.warn({ err: error, path }, "Lark API request failed");
+      throw new LarkApiError(502);
+    }
     const body = (await response.json().catch(() => ({}))) as { code?: number };
     if (!response.ok || (typeof body.code === "number" && body.code !== 0)) {
       this.logger.warn({ status: response.status, code: body.code, path }, "Lark API request failed");
-      throw new Error("lark_api_failed");
+      throw new LarkApiError(response.status, typeof body.code === "number" ? body.code : undefined);
     }
     return body;
   }
@@ -198,6 +303,12 @@ export class NoopLarkClient implements LarkClient {
   async listRecentMessages(): Promise<LarkHistoryMessage[]> {
     return [];
   }
+  async listThreadMessages(): Promise<LarkThreadList> {
+    return { messages: [], hasMore: false };
+  }
+  async downloadMessageResource(): Promise<LarkResource> {
+    throw new LarkApiError(502);
+  }
 }
 
 export function chunkText(text: string, max = 3500): string[] {
@@ -216,4 +327,21 @@ export function chunkText(text: string, max = 3500): string[] {
 
 function messageIdFrom(body: LarkApiBody): string {
   return typeof body.data?.message_id === "string" ? body.data.message_id : "";
+}
+
+function asData(body: unknown): { items?: unknown; has_more?: unknown; page_token?: unknown } | undefined {
+  if (!body || typeof body !== "object") return undefined;
+  const data = (body as { data?: unknown }).data;
+  if (!data || typeof data !== "object") return undefined;
+  return data as { items?: unknown; has_more?: unknown; page_token?: unknown };
+}
+
+function parseJsonRecord(bytes: Buffer): { code?: number } | undefined {
+  try {
+    const parsed = JSON.parse(bytes.toString("utf8")) as unknown;
+    if (!parsed || typeof parsed !== "object") return undefined;
+    return parsed as { code?: number };
+  } catch {
+    return undefined;
+  }
 }
