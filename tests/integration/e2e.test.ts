@@ -61,12 +61,16 @@ describe("end-to-end fake Lark ↔ fake Grok Bot", () => {
 
     const payload = JSON.parse(triggerBody) as {
       run_id: string;
+      chat_id: string;
+      message_id: string;
       callback: { url: string; token: string };
       message: { text: string };
       actor: { id: string };
     };
     expect(payload.message.text).toBe("hello grok");
     expect(payload.actor.id.startsWith("u_")).toBe(true);
+    expect(payload.chat_id).toBe("oc_test_dm");
+    expect(payload.message_id).toBe("om_test_1");
     expect(payload.callback.url).toContain(`/v1/runs/${payload.run_id}/events`);
 
     const callback = await fetch(payload.callback.url, {

@@ -72,6 +72,7 @@ export type BridgeConfig = {
   maxContextBytes: number;
   notifyAliases: Record<string, AliasTarget>;
   pseudonymizeUsers: boolean;
+  proactiveToken: string;
 };
 
 function envString(env: NodeJS.ProcessEnv, key: string, fallback = ""): string {
@@ -176,6 +177,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
     maxContextBytes: clampMaxContextBytes(envInt(env, "GROKBOT_MAX_CONTEXT_BYTES", 65_536)),
     notifyAliases: parseNotifyAliases(env.NOTIFY_ALIASES),
     pseudonymizeUsers: pseudonymize ?? true,
+    proactiveToken: envString(env, "BRIDGE_PROACTIVE_TOKEN"),
   };
 
   mkdirSync(dirname(config.sqlitePath), { recursive: true });
@@ -223,4 +225,8 @@ export function isGrokbotConfigured(config: BridgeConfig): boolean {
 
 export function isNotifyConfigured(config: BridgeConfig): boolean {
   return Boolean(config.grokbotCallbackSecret);
+}
+
+export function isProactiveConfigured(config: BridgeConfig): boolean {
+  return Boolean(config.proactiveToken);
 }

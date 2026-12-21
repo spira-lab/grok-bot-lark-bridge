@@ -1,6 +1,6 @@
 import type { Logger } from "../logger.js";
 import { chronologicalHistory, parseHistoryItems } from "./history.js";
-import type { LarkClient, LarkHistoryMessage, LarkHistoryQuery } from "./types.js";
+import type { LarkClient, LarkHistoryMessage, LarkHistoryQuery, LarkImageUpload } from "./types.js";
 
 type TokenCache = {
   token: string;
@@ -8,6 +8,15 @@ type TokenCache = {
 };
 
 type FetchLike = typeof fetch;
+
+type LarkApiBody = {
+  code?: number;
+  data?: {
+    message_id?: string;
+    image_key?: string;
+    items?: unknown;
+  };
+};
 
 export class HttpLarkClient implements LarkClient {
   private cache: TokenCache | undefined;
@@ -21,28 +30,72 @@ export class HttpLarkClient implements LarkClient {
     private readonly fetchImpl: FetchLike = fetch,
   ) {}
 
-  async replyText(messageId: string, text: string, replyInThread: boolean): Promise<void> {
+  async replyText(messageId: string, text: string, replyInThread: boolean): Promise<string[]> {
     const token = await this.tenantToken();
-    const chunks = chunkText(text);
-    for (const chunk of chunks) {
-      await this.request(`/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/reply`, token, {
+    const ids: string[] = [];
+    for (const chunk of chunkText(text)) {
+      const body = await this.request(`/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/reply`, token, {
         msg_type: "text",
         content: JSON.stringify({ text: chunk }),
         reply_in_thread: replyInThread,
       });
+      const id = messageIdFrom(body);
+      if (id) ids.push(id);
     }
+    return ids;
   }
 
-  async sendText(chatId: string, text: string): Promise<void> {
+  async sendText(chatId: string, text: string): Promise<string[]> {
     const token = await this.tenantToken();
-    const chunks = chunkText(text);
-    for (const chunk of chunks) {
-      await this.request(`/open-apis/im/v1/messages?receive_id_type=chat_id`, token, {
+    const ids: string[] = [];
+    for (const chunk of chunkText(text)) {
+      const body = await this.request(`/open-apis/im/v1/messages?receive_id_type=chat_id`, token, {
         receive_id: chatId,
         msg_type: "text",
         content: JSON.stringify({ text: chunk }),
       });
+      const id = messageIdFrom(body);
+      if (id) ids.push(id);
     }
+    return ids;
+  }
+
+  async replyImage(messageId: string, imageKey: string, replyInThread: boolean): Promise<string> {
+    const token = await this.tenantToken();
+    const body = await this.request(`/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/reply`, token, {
+      msg_type: "image",
+      content: JSON.stringify({ image_key: imageKey }),
+      reply_in_thread: replyInThread,
+    });
+    return messageIdFrom(body);
+  }
+
+  async sendImage(chatId: string, imageKey: string): Promise<string> {
+    const token = await this.tenantToken();
+    const body = await this.request(`/open-apis/im/v1/messages?receive_id_type=chat_id`, token, {
+      receive_id: chatId,
+      msg_type: "image",
+      content: JSON.stringify({ image_key: imageKey }),
+    });
+    return messageIdFrom(body);
+  }
+
+  async uploadImage(input: LarkImageUpload): Promise<string> {
+    const token = await this.tenantToken();
+    const form = new FormData();
+    form.set("image_type", "message");
+    form.set("image", new Blob([new Uint8Array(input.bytes)], { type: input.contentType }), input.filename);
+    const response = await this.fetchImpl(`${this.apiBase}/open-apis/im/v1/images`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}` },
+      body: form,
+    });
+    const body = (await response.json().catch(() => ({}))) as LarkApiBody;
+    if (!response.ok || (typeof body.code === "number" && body.code !== 0) || !body.data?.image_key) {
+      this.logger.warn({ status: response.status, code: body.code, path: "/open-apis/im/v1/images" }, "Lark API request failed");
+      throw new Error("lark_api_failed");
+    }
+    return body.data.image_key;
   }
 
   async addReaction(messageId: string, emojiType: string): Promise<void> {
@@ -94,7 +147,7 @@ export class HttpLarkClient implements LarkClient {
     return body.tenant_access_token;
   }
 
-  private async request(path: string, token: string, payload: unknown): Promise<void> {
+  private async request(path: string, token: string, payload: unknown): Promise<LarkApiBody> {
     const response = await this.fetchImpl(`${this.apiBase}${path}`, {
       method: "POST",
       headers: {
@@ -103,11 +156,12 @@ export class HttpLarkClient implements LarkClient {
       },
       body: JSON.stringify(payload),
     });
-    const body = (await response.json().catch(() => ({}))) as { code?: number };
+    const body = (await response.json().catch(() => ({}))) as LarkApiBody;
     if (!response.ok || (typeof body.code === "number" && body.code !== 0)) {
       this.logger.warn({ status: response.status, code: body.code, path }, "Lark API request failed");
       throw new Error("lark_api_failed");
     }
+    return body;
   }
 
   private async getJson(path: string, token: string): Promise<unknown> {
@@ -125,8 +179,21 @@ export class HttpLarkClient implements LarkClient {
 }
 
 export class NoopLarkClient implements LarkClient {
-  async replyText(): Promise<void> {}
-  async sendText(): Promise<void> {}
+  async replyText(): Promise<string[]> {
+    return [];
+  }
+  async sendText(): Promise<string[]> {
+    return [];
+  }
+  async replyImage(): Promise<string> {
+    return "";
+  }
+  async sendImage(): Promise<string> {
+    return "";
+  }
+  async uploadImage(): Promise<string> {
+    return "";
+  }
   async addReaction(): Promise<void> {}
   async listRecentMessages(): Promise<LarkHistoryMessage[]> {
     return [];
@@ -145,4 +212,8 @@ export function chunkText(text: string, max = 3500): string[] {
   }
   if (remaining) chunks.push(remaining);
   return chunks;
+}
+
+function messageIdFrom(body: LarkApiBody): string {
+  return typeof body.data?.message_id === "string" ? body.data.message_id : "";
 }

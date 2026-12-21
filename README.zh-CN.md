@@ -2,7 +2,7 @@
 
 [English](./README.md) | 简体中文
 
-这是一个轻量、可自托管的桥接服务，把 **Lark** 会话接到 **Grok Bot** 的 webhook 例程。桥接服务持有 Lark 凭证，只转发白名单会话，并接收带签名的异步回调。Grok Bot 不需要 Lark App Secret，也看不到原始 chat id。
+这是一个轻量、可自托管的桥接服务，把 **Lark** 会话接到 **Grok Bot** 的 webhook 例程。桥接服务持有 Lark 凭证，只转发白名单会话，并接收带签名的异步回调。Grok Bot 不需要 Lark App Secret。
 
 本仓库实现了 [`ARCHITECTURE.md`](./ARCHITECTURE.md) 中的 Phase 1 MVP。
 
@@ -16,6 +16,7 @@ Lark 要求尽快确认事件。Grok Bot 的 webhook 触发是异步的：POST �
 4. 向 Grok Bot 发送带签名的触发请求，包含精简的 webhook 预览、回调 URL、上下文 URL 和单次运行能力令牌。完整的会话/话题快照保留在桥接服务中。
 5. 接收 `progress` / `delta` / `final` / `error` / `no_reply` 回调，并在确实需要回复时把内容发回 Lark。当 webhook 预览被截断时，Grok Bot 还可以用同一能力令牌调用 `GET /v1/runs/:id/context`。
 6. 接收带 HMAC 签名的主动通知，目标只能是已登记的别名。
+7. 在单次运行的短时回调令牌过期后，仍可通过带 Bearer 认证的主动接口上传图片，并向原会话或话题发送后续消息。
 
 服务是单个 Node 22 进程（TypeScript、Hono、SQLite、pino），打包成一个容器。参考部署平台是 Railway 和 Fly.io。
 
@@ -31,8 +32,12 @@ flowchart LR
   Routine --> Callback["POST /v1/runs/:id/events"]
   Routine --> Context["GET /v1/runs/:id/context"]
   Routine --> Notify["POST /v1/notify"]
+  Routine --> Proactive["POST /v1/lark/messages"]
+  Routine --> Images["POST /v1/lark/images"]
   Callback --> Reply["在 Lark 中回复"]
   Notify --> Reply
+  Proactive --> Reply
+  Images --> Reply
 ```
 
 完整设计、契约和分阶段路线图见 [`ARCHITECTURE.md`](./ARCHITECTURE.md)。
@@ -51,6 +56,8 @@ flowchart LR
 - Grok Bot 触发请求使用 Stripe 风格签名（`t=<unix_sec>,v1=<hex_hmac>`）
 - 单次运行能力令牌，校验使用恒定时间比较
 - `POST /v1/notify` 支持 HMAC、时间戳偏移检查、nonce 防重放和别名查找
+- 通过认证的 `POST /v1/lark/images` 与 `POST /v1/lark/messages`，可在回调令牌过期后继续发送后续结果、话题回复和截图
+- 触发载荷包含 `chat_id`、`message_id`，以及存在时的 `root_id`，便于后续例程定位同一会话或话题
 - pino 结构化日志，并脱敏密钥字段
 - 未配置的业务路由失败关闭，但进程不会因此退出
 - 提供 Dockerfile、Railway 配置、Fly.io 配置和 GitHub Actions CI
@@ -151,7 +158,7 @@ pnpm dev
 4. 如果例程要调用 `/v1/notify`，把 `GROKBOT_CALLBACK_SECRET` 存为例程密钥。
 5. 把例程 webhook URL 写入 `GROKBOT_WEBHOOK_URL`。
 
-触发载荷是自描述的。例程读取 `webhook_event`，结合 `history` 和 `context_messages` 回答最新的 `message`，再向 `callback.url` 发送事件，并带上 `Authorization: Bearer <callback.token>`。群聊载荷还会包含 `mentioned_bot`、`chat_type` 和 `thread_id`。
+触发载荷是自描述的。例程读取 `webhook_event`，结合 `history` 和 `context_messages` 回答最新的 `message`，再向 `callback.url` 发送事件，并带上 `Authorization: Bearer <callback.token>`。路由字段包含 `chat_id`、`message_id`、`thread_id`，以及入站消息属于话题时的 `root_id`。群聊载荷还会包含 `mentioned_bot` 和 `chat_type`。
 
 Grok Bot 会把传入的 `<webhook_event>` 截断到大约 4 KB。因此桥接服务会把 `callback` 放在路由字段之后、以及 `message`、`history`、`context_messages` 之前，确保 `callback.token` 靠近 JSON 开头。对外 webhook 是一份预览，大小受 `GROKBOT_WEBHOOK_PREVIEW_BYTES` 限制（默认 `3500`）。只要 `message`、`history.turns` 或 `context_messages` 有任何省略或裁剪，载荷就会设置 `context_truncated: true`。例程随后可以拉取完整快照：
 
@@ -194,6 +201,37 @@ Content-Type: application/json
 { "alias": "ops-digest", "markdown": "Nightly report" }
 ```
 
+### 回调令牌过期后的异步后续消息
+
+设置 `BRIDGE_PROACTIVE_TOKEN` 后，才会启用 `POST /v1/lark/images` 和 `POST /v1/lark/messages`。请把同一值存为例程密钥。该变量为空时，这两个路由返回 HTTP 503。调用时带上 `Authorization: Bearer <BRIDGE_PROACTIVE_TOKEN>`。
+
+先上传截图，再回复到原话题：
+
+```http
+POST /v1/lark/images
+Authorization: Bearer <BRIDGE_PROACTIVE_TOKEN>
+Content-Type: application/json
+
+{ "content_base64": "<base64 png>", "filename": "screenshot.png", "content_type": "image/png" }
+```
+
+```http
+POST /v1/lark/messages
+Authorization: Bearer <BRIDGE_PROACTIVE_TOKEN>
+Content-Type: application/json
+
+{
+  "chat_id": "oc_xxxxxxxx",
+  "reply_to_message_id": "om_xxxxxxxx",
+  "markdown": "Here is the screenshot from the later run.",
+  "image_keys": ["img_xxxxxxxx"]
+}
+```
+
+`POST /v1/lark/images` 也接受原始 `image/png`、`image/jpeg`、`image/webp` 或 `image/gif` 请求体，并可通过可选的 `?filename=` 查询参数指定文件名。超过 10 MB 的图片返回 HTTP 413。上传成功时返回 `{ "image_key": "img_xxxxxxxx" }`。
+
+`POST /v1/lark/messages` 需要提供 `chat_id` 或 `reply_to_message_id`，以及 `markdown` 和/或最多 10 个 `image_keys`。设置了 `reply_to_message_id` 时，`reply_in_thread` 默认为 `true`。若 `LARK_ALLOWED_CHATS` 非空，解析出的会话必须在该白名单中。发送成功时返回 `{ "ok": true, "message_ids": ["om_xxxxxxxx"] }`。
+
 ## 环境变量
 
 | 变量 | 用途 | 是否密钥 |
@@ -220,6 +258,7 @@ Content-Type: application/json
 | `GROKBOT_SIGNATURE_HEADER` | 触发签名请求头名称 | 否 |
 | `GROKBOT_CALLBACK_SECRET` | 通知 HMAC 密钥 | 是 |
 | `BRIDGE_TOKEN_KEY` | 能力令牌签名密钥 | 是 |
+| `BRIDGE_PROACTIVE_TOKEN` | `POST /v1/lark/images` 与 `POST /v1/lark/messages` 的可选 Bearer 令牌。留空时这两个路由返回 HTTP 503 | 是 |
 | `GROKBOT_WEBHOOK_PREVIEW_BYTES` | 对外 webhook 预览的最大字节数。默认 `3500`，低于 Grok Bot 约 4 KB 的 `<webhook_event>` 上限。超出时会先丢弃最旧的 `context_messages`，再裁剪 `history.turns`，必要时再截断较长的 `message.text` | 否 |
 | `GROKBOT_MAX_CONTEXT_BYTES` | `GET /v1/runs/:id/context` 所保存完整上下文快照的最大字节数。默认 `65536` | 否 |
 | `GROKBOT_MAX_TRIGGER_BYTES` | 为兼容保留的旧触发大小参数。webhook 预览实际使用 `GROKBOT_WEBHOOK_PREVIEW_BYTES` | 否 |
@@ -229,10 +268,11 @@ Content-Type: application/json
 
 ## 安全
 
-- Grok Bot 不会拿到 Lark App Secret，也看不到原始 chat id。
+- Grok Bot 不会拿到 Lark App Secret。
 - 密钥只放在平台变量里，不要写进 git、TOML 或 Compose 文件。
 - `/healthz` 只暴露是否已配置，不返回密钥。
-- 未配置的 Lark 和 notify 路由返回 503，进程继续运行。
+- 未配置的 Lark、notify 和主动消息路由返回 503，进程继续运行。
+- 主动 Lark 路由要求 `Authorization: Bearer <BRIDGE_PROACTIVE_TOKEN>`，未设置该令牌时失败关闭。
 - 日志会脱敏 Authorization 头和 token 字段。
 - 详见 [`SECURITY.md`](./SECURITY.md)。
 
@@ -246,7 +286,7 @@ pnpm build
 pnpm start
 ```
 
-测试覆盖 `/healthz`、Lark URL 校验与去重、HMAC 签名、能力令牌、SQLite、按场景添加确认表情、`no_reply` 完成运行、群聊/话题历史拉取、webhook 预览大小预算、`GET /v1/runs/:id/context`，以及假 Lark 与假 Grok Bot 的回调闭环。
+测试覆盖 `/healthz`、Lark URL 校验与去重、HMAC 签名、能力令牌、SQLite、按场景添加确认表情、`no_reply` 完成运行、群聊/话题历史拉取、webhook 预览大小预算、`GET /v1/runs/:id/context`、主动 Lark 图片上传与消息发送，以及假 Lark 与假 Grok Bot 的回调闭环。
 
 ## 许可证
 

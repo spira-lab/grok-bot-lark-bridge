@@ -2,7 +2,7 @@
 
 English | [简体中文](./README.zh-CN.md)
 
-A small, self-hosted bridge that connects **Lark** chats to **Grok Bot** webhook routines. The bridge holds Lark credentials, forwards allowlisted conversations, and accepts signed asynchronous callbacks so Grok Bot never needs the Lark App Secret or raw chat ids.
+A small, self-hosted bridge that connects **Lark** chats to **Grok Bot** webhook routines. The bridge holds Lark credentials, forwards allowlisted conversations, and accepts signed asynchronous callbacks so Grok Bot never needs the Lark App Secret.
 
 This repository implements the Phase 1 MVP described in [`ARCHITECTURE.md`](./ARCHITECTURE.md).
 
@@ -16,6 +16,7 @@ Lark expects a fast acknowledgement. Grok Bot webhook triggers are asynchronous:
 4. POSTs a signed trigger to Grok Bot with a compact webhook preview, a callback URL, a context URL, and a per-run capability token. The full chat/thread snapshot stays on the bridge.
 5. Accepts `progress` / `delta` / `final` / `error` / `no_reply` callbacks and replies in Lark when a response is warranted. Grok Bot can also `GET /v1/runs/:id/context` with the same capability token when the webhook preview is truncated.
 6. Accepts HMAC-signed proactive notifications addressed to destination aliases.
+7. Accepts Bearer-authenticated proactive Lark image uploads and follow-up messages, including thread replies, after a run's short-lived callback token has expired.
 
 The service is one Node 22 process (TypeScript, Hono, SQLite, pino) packaged as a single container. Reference deployments are Railway and Fly.io.
 
@@ -31,8 +32,12 @@ flowchart LR
   Routine --> Callback["POST /v1/runs/:id/events"]
   Routine --> Context["GET /v1/runs/:id/context"]
   Routine --> Notify["POST /v1/notify"]
+  Routine --> Proactive["POST /v1/lark/messages"]
+  Routine --> Images["POST /v1/lark/images"]
   Callback --> Reply["Reply in Lark"]
   Notify --> Reply
+  Proactive --> Reply
+  Images --> Reply
 ```
 
 Full design notes, contracts, and the phased roadmap live in [`ARCHITECTURE.md`](./ARCHITECTURE.md).
@@ -51,6 +56,8 @@ Full design notes, contracts, and the phased roadmap live in [`ARCHITECTURE.md`]
 - Stripe-style Grok Bot trigger signatures (`t=<unix_sec>,v1=<hex_hmac>`)
 - Per-run capability tokens with constant-time verification
 - Proactive `POST /v1/notify` with HMAC, timestamp skew checks, nonce replay protection, and alias lookup
+- Authenticated `POST /v1/lark/images` and `POST /v1/lark/messages` for async follow-ups, thread replies, and screenshots after the per-run callback token expires
+- Trigger payloads include `chat_id`, `message_id`, and `root_id` when present so a later routine can address the same chat or thread
 - Structured pino logs with secret redaction
 - Fail-closed unconfigured routes without crashing the process
 - Dockerfile, Railway config, Fly.io config, and GitHub Actions CI
@@ -151,7 +158,7 @@ SQLite defaults to `/data/bridge.db` when `/data` is writable, otherwise `./data
 4. Store `GROKBOT_CALLBACK_SECRET` as a routine secret if the routine will call `/v1/notify`.
 5. Put the routine webhook URL in `GROKBOT_WEBHOOK_URL`.
 
-The trigger payload is self-describing. The routine reads `webhook_event`, answers the latest `message` using `history` and `context_messages`, and POSTs events to `callback.url` with `Authorization: Bearer <callback.token>`. Group payloads also include `mentioned_bot`, `chat_type`, and `thread_id`.
+The trigger payload is self-describing. The routine reads `webhook_event`, answers the latest `message` using `history` and `context_messages`, and POSTs events to `callback.url` with `Authorization: Bearer <callback.token>`. Routing fields include `chat_id`, `message_id`, `thread_id`, and `root_id` when the inbound message belongs to a thread. Group payloads also include `mentioned_bot` and `chat_type`.
 
 Grok Bot truncates incoming `<webhook_event>` bodies at roughly 4 KB. The bridge therefore serializes `callback` immediately after the routing fields and before `message`, `history`, and `context_messages`, so `callback.token` stays near the start of the JSON. The outbound webhook is a preview capped by `GROKBOT_WEBHOOK_PREVIEW_BYTES` (default `3500`). When any part of `message`, `history.turns`, or `context_messages` is omitted or trimmed, the payload sets `context_truncated: true`. The routine can then fetch the full stored snapshot:
 
@@ -194,6 +201,37 @@ Content-Type: application/json
 { "alias": "ops-digest", "markdown": "Nightly report" }
 ```
 
+### Async follow-ups after the callback token expires
+
+Set `BRIDGE_PROACTIVE_TOKEN` to enable `POST /v1/lark/images` and `POST /v1/lark/messages`. Store the same value as a routine secret. When the variable is empty, both routes return HTTP 503. Call them with `Authorization: Bearer <BRIDGE_PROACTIVE_TOKEN>`.
+
+Upload a screenshot, then reply in the original thread:
+
+```http
+POST /v1/lark/images
+Authorization: Bearer <BRIDGE_PROACTIVE_TOKEN>
+Content-Type: application/json
+
+{ "content_base64": "<base64 png>", "filename": "screenshot.png", "content_type": "image/png" }
+```
+
+```http
+POST /v1/lark/messages
+Authorization: Bearer <BRIDGE_PROACTIVE_TOKEN>
+Content-Type: application/json
+
+{
+  "chat_id": "oc_xxxxxxxx",
+  "reply_to_message_id": "om_xxxxxxxx",
+  "markdown": "Here is the screenshot from the later run.",
+  "image_keys": ["img_xxxxxxxx"]
+}
+```
+
+`POST /v1/lark/images` also accepts a raw `image/png`, `image/jpeg`, `image/webp`, or `image/gif` body, with an optional `?filename=` query parameter. Images larger than 10 MB return HTTP 413. A successful upload returns `{ "image_key": "img_xxxxxxxx" }`.
+
+`POST /v1/lark/messages` needs `chat_id` or `reply_to_message_id`, plus `markdown` and/or up to 10 `image_keys`. When `reply_to_message_id` is set, `reply_in_thread` defaults to `true`. If `LARK_ALLOWED_CHATS` is non-empty, the resolved chat must be on that allowlist. A successful send returns `{ "ok": true, "message_ids": ["om_xxxxxxxx"] }`.
+
 ## Environment variables
 
 | Variable | Purpose | Secret |
@@ -220,6 +258,7 @@ Content-Type: application/json
 | `GROKBOT_SIGNATURE_HEADER` | Trigger signature header name | no |
 | `GROKBOT_CALLBACK_SECRET` | Notify HMAC secret | yes |
 | `BRIDGE_TOKEN_KEY` | Capability-token signing key | yes |
+| `BRIDGE_PROACTIVE_TOKEN` | Optional Bearer token for `POST /v1/lark/images` and `POST /v1/lark/messages`. Empty disables those routes with HTTP 503 | yes |
 | `GROKBOT_WEBHOOK_PREVIEW_BYTES` | Maximum outbound webhook preview size. Default `3500`, kept under Grok Bot's ~4 KB `<webhook_event>` cap. Oldest `context_messages` are dropped first, then `history.turns`, then long `message.text` | no |
 | `GROKBOT_MAX_CONTEXT_BYTES` | Maximum stored full-context snapshot size for `GET /v1/runs/:id/context`. Default `65536` | no |
 | `GROKBOT_MAX_TRIGGER_BYTES` | Legacy trigger-size knob retained for compatibility. Webhook previews use `GROKBOT_WEBHOOK_PREVIEW_BYTES` | no |
@@ -229,10 +268,11 @@ See [`.env.example`](./.env.example) for placeholders.
 
 ## Security
 
-- Grok Bot never receives the Lark App Secret or raw chat ids.
+- Grok Bot never receives the Lark App Secret.
 - Secrets stay in platform variables. They do not belong in git, TOML, or Compose files.
 - `/healthz` exposes configuration booleans only.
-- Unconfigured Lark and notify routes return 503; the process stays up.
+- Unconfigured Lark, notify, and proactive routes return 503; the process stays up.
+- Proactive Lark routes require `Authorization: Bearer <BRIDGE_PROACTIVE_TOKEN>` and fail closed when that token is unset.
 - Logs redact authorization headers and token fields.
 - See [`SECURITY.md`](./SECURITY.md).
 
@@ -246,7 +286,7 @@ pnpm build
 pnpm start
 ```
 
-Tests cover `/healthz`, Lark URL verification and dedup, HMAC signing, capability tokens, SQLite, selective ack reactions, `no_reply` completion, group/thread history fetching, webhook preview budgeting, `GET /v1/runs/:id/context`, and a fake Lark ↔ fake Grok Bot callback flow.
+Tests cover `/healthz`, Lark URL verification and dedup, HMAC signing, capability tokens, SQLite, selective ack reactions, `no_reply` completion, group/thread history fetching, webhook preview budgeting, `GET /v1/runs/:id/context`, proactive Lark image uploads and messages, and a fake Lark ↔ fake Grok Bot callback flow.
 
 ## License
 

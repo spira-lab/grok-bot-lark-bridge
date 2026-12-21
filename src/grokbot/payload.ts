@@ -25,6 +25,9 @@ export type TriggerPayload = {
   chat_type: "p2p" | "group";
   mentioned_bot: boolean;
   thread_id: string | null;
+  chat_id: string;
+  message_id: string;
+  root_id?: string;
   actor: {
     id: string;
     display_name?: string;
@@ -56,6 +59,9 @@ export type RunContextSnapshot = {
   chat_type: "p2p" | "group";
   mentioned_bot: boolean;
   thread_id: string | null;
+  chat_id: string;
+  message_id: string;
+  root_id?: string;
   actor: {
     id: string;
     display_name?: string;
@@ -81,6 +87,9 @@ export function buildTriggerPayload(input: {
   mentionedBot: boolean;
   chatType: "p2p" | "group";
   threadId: string | null;
+  chatId: string;
+  messageId: string;
+  rootId?: string | null;
   text: string;
   history: CompactHistory;
   contextMessages: TriggerContext;
@@ -99,6 +108,9 @@ export function buildTriggerPayload(input: {
     chat_type: input.chatType,
     mentioned_bot: input.mentionedBot,
     thread_id: input.threadId,
+    chat_id: input.chatId,
+    message_id: input.messageId,
+    ...(input.rootId ? { root_id: input.rootId } : {}),
     actor: { id: input.actorId },
     context_truncated: input.contextTruncated ?? false,
     callback: {
@@ -121,6 +133,9 @@ export function buildRunContextSnapshot(input: {
   chatType: "p2p" | "group";
   mentionedBot: boolean;
   threadId: string | null;
+  chatId: string;
+  messageId: string;
+  rootId?: string | null;
   actorId: string;
   text: string;
   history: CompactHistory;
@@ -132,6 +147,9 @@ export function buildRunContextSnapshot(input: {
     chat_type: input.chatType,
     mentioned_bot: input.mentionedBot,
     thread_id: input.threadId,
+    chat_id: input.chatId,
+    message_id: input.messageId,
+    ...(input.rootId ? { root_id: input.rootId } : {}),
     actor: { id: input.actorId },
     message: { text: input.text, format: "plain" },
     context_messages: {

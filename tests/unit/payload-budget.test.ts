@@ -13,6 +13,8 @@ function samplePayload(overrides: { token?: string; contextCount?: number; messa
     mentionedBot: false,
     chatType: "group",
     threadId: null,
+    chatId: "oc_test_ops",
+    messageId: "om_test_group_1",
     text: overrides.messageText ?? "latest question",
     history: {
       note: "history",
@@ -51,6 +53,10 @@ describe("trigger payload size budget", () => {
 
     expect(callbackAt).toBeGreaterThan(-1);
     expect(tokenAt).toBeGreaterThan(callbackAt);
+    expect(body.indexOf('"chat_id"')).toBeGreaterThan(-1);
+    expect(body.indexOf('"message_id"')).toBeGreaterThan(-1);
+    expect(body.indexOf('"chat_id"')).toBeLessThan(callbackAt);
+    expect(body.indexOf('"message_id"')).toBeLessThan(callbackAt);
     expect(callbackAt).toBeLessThan(messageAt);
     expect(tokenAt).toBeLessThan(historyAt);
     expect(tokenAt).toBeLessThan(contextAt);

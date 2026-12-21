@@ -64,6 +64,7 @@ export function normalizeMessageEvent(envelope: LarkEventEnvelope, botOpenId: st
     chatId,
     chatType,
     threadId: asString(message.thread_id) || null,
+    rootId: asString(message.root_id) || null,
     senderOpenId,
     senderType: asString(sender?.sender_type) || "user",
     text,

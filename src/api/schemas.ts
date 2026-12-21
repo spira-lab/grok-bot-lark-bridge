@@ -27,5 +27,21 @@ export const notifySchema = z.object({
   open_scope: z.boolean().optional(),
 });
 
+export const proactiveImageJsonSchema = z.object({
+  content_base64: z.string().min(1),
+  filename: z.string().min(1).max(255).optional(),
+  content_type: z.string().min(1).max(128).optional(),
+});
+
+export const proactiveMessageSchema = z.object({
+  chat_id: z.string().min(1).max(128).optional(),
+  reply_to_message_id: z.string().min(1).max(128).optional(),
+  reply_in_thread: z.boolean().optional(),
+  markdown: z.string().max(30_000).optional(),
+  image_keys: z.array(z.string().min(1).max(256)).max(10).optional(),
+});
+
 export type RunEvent = z.infer<typeof runEventSchema>;
 export type NotifyBody = z.infer<typeof notifySchema>;
+export type ProactiveImageJson = z.infer<typeof proactiveImageJsonSchema>;
+export type ProactiveMessageBody = z.infer<typeof proactiveMessageSchema>;
