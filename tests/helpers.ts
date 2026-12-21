@@ -6,25 +6,56 @@ import { loadConfig, type BridgeConfig } from "../src/config.js";
 import { createLogger } from "../src/logger.js";
 import { RunManager } from "../src/runs/manager.js";
 import { openStore, type SqliteStore } from "../src/store/sqlite.js";
-import type { LarkClient, LarkHistoryMessage, LarkHistoryQuery } from "../src/lark/types.js";
+import type { LarkClient, LarkHistoryMessage, LarkHistoryQuery, LarkImageUpload } from "../src/lark/types.js";
 
 export const TEST_TOKEN_KEY = "test-capability-token-key-32bytes!!";
 
 export class MemoryLarkClient implements LarkClient {
   replies: Array<{ messageId: string; text: string; replyInThread: boolean }> = [];
   sent: Array<{ chatId: string; text: string; threadId?: string | null }> = [];
+  imageReplies: Array<{ messageId: string; imageKey: string; replyInThread: boolean }> = [];
+  imageSent: Array<{ chatId: string; imageKey: string }> = [];
+  uploads: Array<{ filename: string; contentType: string; size: number; bytes: Buffer }> = [];
   reactions: Array<{ messageId: string; emojiType: string }> = [];
   failReaction = false;
   historyMessages: LarkHistoryMessage[] = [];
   historyQueries: LarkHistoryQuery[] = [];
   failHistory = false;
+  private seq = 0;
 
-  async replyText(messageId: string, text: string, replyInThread: boolean): Promise<void> {
+  async replyText(messageId: string, text: string, replyInThread: boolean): Promise<string[]> {
     this.replies.push({ messageId, text, replyInThread });
+    return [this.nextId()];
   }
 
-  async sendText(chatId: string, text: string, threadId?: string | null): Promise<void> {
+  async sendText(chatId: string, text: string, threadId?: string | null): Promise<string[]> {
     this.sent.push({ chatId, text, threadId });
+    return [this.nextId()];
+  }
+
+  async replyImage(messageId: string, imageKey: string, replyInThread: boolean): Promise<string> {
+    this.imageReplies.push({ messageId, imageKey, replyInThread });
+    return this.nextId();
+  }
+
+  async sendImage(chatId: string, imageKey: string): Promise<string> {
+    this.imageSent.push({ chatId, imageKey });
+    return this.nextId();
+  }
+
+  async uploadImage(input: LarkImageUpload): Promise<string> {
+    this.uploads.push({
+      filename: input.filename,
+      contentType: input.contentType,
+      size: input.bytes.byteLength,
+      bytes: Buffer.from(input.bytes),
+    });
+    return `img_test_${this.uploads.length}`;
+  }
+
+  private nextId(): string {
+    this.seq += 1;
+    return `om_mem_${this.seq}`;
   }
 
   async addReaction(messageId: string, emojiType: string): Promise<void> {

@@ -23,8 +23,9 @@ This is a public repository. Treat every commit as world-readable.
 | Grok Bot sender secret | bridge and the routine verifier | platform secret / environment variable |
 | Grok Bot notify HMAC secret | bridge and the routine | platform secret / environment variable |
 | Capability-token signing key | bridge only | environment variable, or generated into SQLite on first boot |
+| Proactive Lark Bearer token | bridge and the routine | platform secret / environment variable |
 
-Grok Bot never receives the Lark App Secret, tenant access token, encrypt key, or raw chat/user ids. It receives per-run capability tokens, destination aliases, compact history text, and callback URLs.
+Grok Bot never receives the Lark App Secret, tenant access token, or encrypt key. Trigger payloads include `chat_id` and `message_id` so a later routine can post follow-ups. User ids stay pseudonymized unless `EGRESS_PSEUDONYMIZE_USERS=false`.
 
 ## Hard rules
 
@@ -32,9 +33,10 @@ Grok Bot never receives the Lark App Secret, tenant access token, encrypt key, o
 - `.env` is gitignored. `.env.example` contains placeholders only.
 - Logs go through pino redaction for authorization headers, tokens, and known secret fields.
 - `/healthz` reports only whether Lark and Grok Bot are configured. It never returns secret values.
-- Unconfigured Lark or notify routes fail closed with HTTP 503. The process stays up so platform health checks can pass on first deploy.
+- Unconfigured Lark, notify, or proactive routes fail closed with HTTP 503. The process stays up so platform health checks can pass on first deploy.
 - Inbound Lark events are default-deny until users or chats are allowlisted.
 - `/v1/notify` requires HMAC, timestamp skew checks, and nonce replay protection.
+- `/v1/lark/images` and `/v1/lark/messages` require `BRIDGE_PROACTIVE_TOKEN` Bearer auth with constant-time comparison. When `LARK_ALLOWED_CHATS` is set, proactive sends are limited to those chats.
 
 ## Supported versions
 

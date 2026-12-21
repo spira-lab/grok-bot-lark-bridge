@@ -106,6 +106,7 @@ CREATE TABLE IF NOT EXISTS notify_nonces (
 CREATE INDEX IF NOT EXISTS idx_turns_scope_at ON turns(scope_id, at);
 CREATE INDEX IF NOT EXISTS idx_events_seen_at ON events_seen(seen_at);
 CREATE INDEX IF NOT EXISTS idx_runs_scope_status ON runs(scope_id, status);
+CREATE INDEX IF NOT EXISTS idx_runs_message_id ON runs(message_id);
 CREATE INDEX IF NOT EXISTS idx_notify_nonces_seen ON notify_nonces(seen_at);
 `;
 
@@ -219,6 +220,17 @@ export class SqliteStore {
          VALUES (@runId, @scopeId, @attempt, @status, @chatId, @messageId, @threadId, @tokenHash, @lastSeq, @createdAt, @expiresAt, @error)`,
       )
       .run(run);
+  }
+
+  getChatIdByMessageId(messageId: string): string | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT chat_id AS chatId FROM runs
+         WHERE message_id = ? AND chat_id IS NOT NULL
+         ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(messageId) as { chatId: string } | undefined;
+    return row?.chatId;
   }
 
   getRun(runId: string): RunRecord | undefined {

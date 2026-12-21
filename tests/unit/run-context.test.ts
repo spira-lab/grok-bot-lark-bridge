@@ -68,6 +68,8 @@ describe("GET /v1/runs/:id/context", () => {
       chat_type: string;
       mentioned_bot: boolean;
       thread_id: string | null;
+      chat_id: string;
+      message_id: string;
       actor: { id: string };
       message: { text: string };
       context_messages: { messages: Array<{ text: string }> };
@@ -77,6 +79,8 @@ describe("GET /v1/runs/:id/context", () => {
     expect(context.chat_type).toBe("group");
     expect(context.mentioned_bot).toBe(false);
     expect(context.thread_id).toBeNull();
+    expect(context.chat_id).toBe("oc_test_ops");
+    expect(context.message_id).toBe("om_test_group_1");
     expect(context.actor.id.startsWith("u_")).toBe(true);
     expect(context.message.text).toBe("please summarize the thread");
     expect(context.context_messages.messages.map((item) => item.text)).toEqual([longEarlier]);

@@ -21,12 +21,19 @@ export type NormalizedMessage = {
   chatId: string;
   chatType: "p2p" | "group";
   threadId: string | null;
+  rootId: string | null;
   senderOpenId: string;
   senderType: string;
   text: string;
   mentionedBot: boolean;
   mentionAll: boolean;
   createTimeMs: number;
+};
+
+export type LarkImageUpload = {
+  bytes: Buffer;
+  filename: string;
+  contentType: string;
 };
 
 export type LarkHistoryQuery = {
@@ -44,8 +51,11 @@ export type LarkHistoryMessage = {
 };
 
 export type LarkClient = {
-  replyText(messageId: string, text: string, replyInThread: boolean): Promise<void>;
-  sendText(chatId: string, text: string, threadId?: string | null): Promise<void>;
+  replyText(messageId: string, text: string, replyInThread: boolean): Promise<string[]>;
+  sendText(chatId: string, text: string, threadId?: string | null): Promise<string[]>;
+  replyImage(messageId: string, imageKey: string, replyInThread: boolean): Promise<string>;
+  sendImage(chatId: string, imageKey: string): Promise<string>;
+  uploadImage(input: LarkImageUpload): Promise<string>;
   addReaction(messageId: string, emojiType: string): Promise<void>;
   listRecentMessages(query: LarkHistoryQuery): Promise<LarkHistoryMessage[]>;
 };
