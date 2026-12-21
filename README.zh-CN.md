@@ -1,0 +1,223 @@
+# grok-bot-lark-bridge
+
+[English](./README.md) | 简体中文
+
+这是一个轻量、可自托管的桥接服务，把 **Lark** 会话接到 **Grok Bot** 的 webhook 例程。桥接服务持有 Lark 凭证，只转发白名单会话，并接收带签名的异步回调。Grok Bot 不需要 Lark App Secret，也看不到原始 chat id。
+
+本仓库实现了 [`ARCHITECTURE.md`](./ARCHITECTURE.md) 中的 Phase 1 MVP。
+
+## 概述
+
+Lark 要求尽快确认事件。Grok Bot 的 webhook 触发是异步的：POST 会唤醒一次全新的例程运行，响应里没有答案正文。因此桥接服务会：
+
+1. 通过 HTTP（`POST /lark/events`）或可选的 WebSocket 接收 Lark 事件。
+2. 校验、去重，并执行默认拒绝的白名单策略。
+3. 立即向 Lark 返回确认，并可在用户消息上添加表情回应。
+4. 向 Grok Bot 发送带签名的触发请求，包含最新消息、精简的近期上下文、回调 URL 和单次运行能力令牌。
+5. 接收 `progress` / `delta` / `final` / `error` 回调，并把回复发回 Lark。
+6. 接收带 HMAC 签名的主动通知，目标只能是已登记的别名。
+
+服务是单个 Node 22 进程（TypeScript、Hono、SQLite、pino），打包成一个容器。参考部署平台是 Railway 和 Fly.io。
+
+## 架构
+
+```mermaid
+flowchart LR
+  Lark["Lark 开放平台"] --> Intake["HTTP /lark/events 或可选 WS"]
+  Intake --> Policy["校验、去重、默认拒绝白名单"]
+  Policy --> Runs["运行管理 + SQLite 历史"]
+  Runs --> Trigger["带签名的 Grok Bot webhook"]
+  Trigger --> Routine["全新的 Grok Bot 例程运行"]
+  Routine --> Callback["POST /v1/runs/:id/events"]
+  Routine --> Notify["POST /v1/notify"]
+  Callback --> Reply["在 Lark 中回复"]
+  Notify --> Reply
+```
+
+完整设计、契约和分阶段路线图见 [`ARCHITECTURE.md`](./ARCHITECTURE.md)。
+
+## 功能
+
+- `GET /healthz` 始终返回 HTTP 200，首次部署、尚未配置密钥时也能通过健康检查
+- 支持 Lark URL 校验、verification token、可选 encrypt key 签名和 AES 解密
+- 用 SQLite 做事件去重和近期会话历史
+- 对用户、群聊和管理员执行默认拒绝白名单
+- 用 Lark 表情回应确认收到消息（默认 `OnIt`），不再发送文本确认
+- Grok Bot 触发请求使用 Stripe 风格签名（`t=<unix_sec>,v1=<hex_hmac>`）
+- 单次运行能力令牌，校验使用恒定时间比较
+- `POST /v1/notify` 支持 HMAC、时间戳偏移检查、nonce 防重放和别名查找
+- pino 结构化日志，并脱敏密钥字段
+- 未配置的业务路由失败关闭，但进程不会因此退出
+- 提供 Dockerfile、Railway 配置、Fly.io 配置和 GitHub Actions CI
+
+## 在 Railway 上部署
+
+1. 用本仓库创建 Railway 项目。Railway 会构建根目录的 `Dockerfile`。
+2. 挂载一块路径为 `/data` 的 **volume**。容器入口脚本会修正 volume 权限，然后降权到非特权用户 `bridge`，因此不需要手动设置 `RAILWAY_RUN_UID=0`。
+3. 设置变量（密钥请密封保存）：
+
+   | 变量 | 示例 |
+   |---|---|
+   | `BRIDGE_DATA_DIR` | `/data` |
+   | `BRIDGE_PUBLIC_URL` | `https://<your-app-domain>` |
+   | `LARK_INGRESS` | `http` |
+   | `LARK_APP_ID` | Lark app id |
+   | `LARK_APP_SECRET` | Lark app secret |
+   | `LARK_VERIFICATION_TOKEN` | Lark verification token |
+   | `LARK_ENCRYPT_KEY` | 可选 encrypt key |
+   | `LARK_ALLOWED_USERS` | 逗号分隔的 open id |
+   | `LARK_ALLOWED_CHATS` | 逗号分隔的 chat id |
+   | `GROKBOT_WEBHOOK_URL` | 例程 webhook URL |
+   | `GROKBOT_SENDER_SECRET` | 例程 sender secret |
+   | `GROKBOT_CALLBACK_SECRET` | 通知 HMAC 密钥 |
+   | `NOTIFY_ALIASES` | JSON 别名映射 |
+
+4. 打开 **public networking**，把生成的 HTTPS 域名写入 `BRIDGE_PUBLIC_URL`。
+5. 关闭应用休眠，并只运行 1 个副本。
+6. 验证：
+
+   ```bash
+   curl -fsS https://<your-app-domain>/healthz
+   ```
+
+   即使还没填 Lark 或 Grok Bot 密钥，健康的首次部署也会返回 HTTP 200。配好这些变量后，`configured.lark` 和 `configured.grokbot` 会变为 `true`。
+
+根目录 [`railway.toml`](./railway.toml) 记录了 Dockerfile 构建、`/healthz` 健康检查和重启策略。Railway Config as Code 已对新服务弃用；如果平台忽略该文件，请在控制台设置相同值，或应用 [`.railway/railway.ts`](./.railway/railway.ts)。说明见 [`deploy/railway/README.md`](./deploy/railway/README.md)。
+
+## 在 Fly.io 上部署
+
+```bash
+fly launch --no-deploy --copy-config --config deploy/fly/fly.toml
+fly volumes create bridge_data --size 1 --region iad
+fly secrets set \
+  LARK_APP_ID=... \
+  LARK_APP_SECRET=... \
+  LARK_VERIFICATION_TOKEN=... \
+  GROKBOT_WEBHOOK_URL=... \
+  GROKBOT_SENDER_SECRET=... \
+  GROKBOT_CALLBACK_SECRET=... \
+  BRIDGE_PUBLIC_URL=https://<app>.fly.dev
+fly deploy --ha=false --config deploy/fly/fly.toml
+curl -fsS https://<app>.fly.dev/healthz
+```
+
+[`deploy/fly/fly.toml`](./deploy/fly/fly.toml) 使用 `shared-cpu-1x`、256 MB 内存、`/data` volume 和 `/healthz` 检查。请只保留一台 Machine。
+
+## 本地 Docker 快速开始
+
+```bash
+cp .env.example .env
+# 编辑 .env，填入本地占位值或真实密钥
+docker compose up --build
+curl -fsS http://127.0.0.1:8080/healthz
+```
+
+不用 Docker 时：
+
+```bash
+pnpm install
+cp .env.example .env
+pnpm dev
+```
+
+当 `/data` 可写时，SQLite 默认使用 `/data/bridge.db`，否则回退到 `./data/bridge.db`。
+
+## 连接 Lark 与 Grok Bot
+
+### Lark 开放平台
+
+1. 创建企业自建应用，并启用机器人能力。
+2. 开通私聊和群聊所需的收发消息权限，以及添加消息表情回应的权限。
+3. 在 Railway / Fly.io 上选择 **HTTP 事件订阅**。
+4. 把请求地址设为 `https://<your-app-domain>/lark/events`。
+5. 把 verification token（如果启用了加密，再加上 encrypt key）写入桥接服务变量。
+6. 订阅 `im.message.receive_v1`。
+7. 把机器人拉进测试会话，再把对应的用户或群 id 写入 `LARK_ALLOWED_USERS` 或 `LARK_ALLOWED_CHATS`。未列入白名单的会话会被拒绝。
+8. 如果还不知道发送者的 `open_id`，把 `LOG_LEVEL` 设为 `debug`，给机器人发一条私聊，然后在日志里查找 `allowlist denial identifiers`。info 级别日志仍会脱敏，不会输出这些 id。
+
+`LARK_INGRESS=ws` 会按配置启用 WebSocket 适配器，适合 NAT 或本地环境。Railway 和 Fly.io 上的生产部署应使用 HTTP。
+
+### Grok Bot webhook 例程
+
+1. 创建一个 webhook 触发的例程（`{ "type": "webhook" }`）。
+2. 配置 Stripe 风格 HMAC 校验，sender secret 与 `GROKBOT_SENDER_SECRET` 相同，请求头为 `X-Bridge-Signature`（或 `GROKBOT_SIGNATURE_HEADER`）。
+3. 给例程一句说明：`Handle Lark bridge events as described in the payload.`
+4. 如果例程要调用 `/v1/notify`，把 `GROKBOT_CALLBACK_SECRET` 存为例程密钥。
+5. 把例程 webhook URL 写入 `GROKBOT_WEBHOOK_URL`。
+
+触发载荷是自描述的。例程读取 `webhook_event`，结合 `history` 回答最新的 `message`，再向 `callback.url` 发送事件，并带上 `Authorization: Bearer <callback.token>`。
+
+回调示例：
+
+```http
+POST /v1/runs/<run_id>/events
+Authorization: Bearer lbcap.v1....
+Content-Type: application/json
+
+{ "type": "final", "seq": 1, "markdown": "Here is the summary." }
+```
+
+通知示例：
+
+```http
+POST /v1/notify
+X-Bridge-Timestamp: 1766300000
+X-Bridge-Nonce: 7f3c2a
+X-Bridge-Signature: v1=<hex hmac of timestamp.nonce.body>
+Content-Type: application/json
+
+{ "alias": "ops-digest", "markdown": "Nightly report" }
+```
+
+## 环境变量
+
+| 变量 | 用途 | 是否密钥 |
+|---|---|---|
+| `PORT` | 监听端口 | 否 |
+| `BRIDGE_PUBLIC_URL` | 用于生成回调 URL 的公网 HTTPS 源 | 否 |
+| `SQLITE_PATH` | SQLite 文件路径 | 否 |
+| `BRIDGE_DATA_DIR` | 未设置 `SQLITE_PATH` 时存放 `bridge.db` 的目录 | 否 |
+| `LARK_INGRESS` | `http`、`ws` 或 `off` | 否 |
+| `LARK_API_BASE` | Lark Open API 源 | 否 |
+| `LARK_APP_ID` | Lark app id | 否 |
+| `LARK_APP_SECRET` | Lark app secret | 是 |
+| `LARK_VERIFICATION_TOKEN` | HTTP 事件校验 token | 是 |
+| `LARK_ENCRYPT_KEY` | 可选 HTTP encrypt key | 是 |
+| `LARK_ALLOWED_USERS` | 私聊白名单 | 否 |
+| `LARK_ALLOWED_CHATS` | 群聊白名单 | 否 |
+| `LARK_ADMINS` | 管理员 open id | 否 |
+| `LARK_ACK_REACTION_EMOJI` | 确认表情的 `emoji_type`（`OnIt`、`THUMBSUP`、`DONE`、`OK`）。设为 `off` 或留空可关闭 | 否 |
+| `LOG_LEVEL` | pino 日志级别。设为 `debug` 可打印白名单拒绝时的 id | 否 |
+| `GROKBOT_WEBHOOK_URL` | 例程 webhook URL | 按密钥对待 |
+| `GROKBOT_SENDER_SECRET` | 触发请求 HMAC 密钥 | 是 |
+| `GROKBOT_SIGNATURE_HEADER` | 触发签名请求头名称 | 否 |
+| `GROKBOT_CALLBACK_SECRET` | 通知 HMAC 密钥 | 是 |
+| `BRIDGE_TOKEN_KEY` | 能力令牌签名密钥 | 是 |
+| `NOTIFY_ALIASES` | 别名到 chat id 的 JSON 映射 | 否 |
+
+占位示例见 [`.env.example`](./.env.example)。
+
+## 安全
+
+- Grok Bot 不会拿到 Lark App Secret，也看不到原始 chat id。
+- 密钥只放在平台变量里，不要写进 git、TOML 或 Compose 文件。
+- `/healthz` 只暴露是否已配置，不返回密钥。
+- 未配置的 Lark 和 notify 路由返回 503，进程继续运行。
+- 日志会脱敏 Authorization 头和 token 字段。
+- 详见 [`SECURITY.md`](./SECURITY.md)。
+
+## 开发
+
+```bash
+pnpm install
+pnpm typecheck
+pnpm test
+pnpm build
+pnpm start
+```
+
+测试覆盖 `/healthz`、Lark URL 校验与去重、HMAC 签名、能力令牌、SQLite，以及假 Lark 与假 Grok Bot 的回调闭环。
+
+## 许可证
+
+[MIT](./LICENSE)

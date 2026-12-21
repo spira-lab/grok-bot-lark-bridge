@@ -1,2 +1,223 @@
 # grok-bot-lark-bridge
-Bridge connecting Lark Agent and Grok Bot
+
+English | [简体中文](./README.zh-CN.md)
+
+A small, self-hosted bridge that connects **Lark** chats to **Grok Bot** webhook routines. The bridge holds Lark credentials, forwards allowlisted conversations, and accepts signed asynchronous callbacks so Grok Bot never needs the Lark App Secret or raw chat ids.
+
+This repository implements the Phase 1 MVP described in [`ARCHITECTURE.md`](./ARCHITECTURE.md).
+
+## Overview
+
+Lark expects a fast acknowledgement. Grok Bot webhook triggers are asynchronous: the POST wakes a fresh routine run and returns no answer body. The bridge therefore:
+
+1. Receives Lark events over HTTP (`POST /lark/events`) or optional WebSocket ingress.
+2. Verifies, deduplicates, and applies a default-deny allowlist.
+3. Acknowledges Lark immediately, then adds an optional emoji reaction on the user's message.
+4. POSTs a signed trigger to Grok Bot with the latest message, compact recent history, a callback URL, and a per-run capability token.
+5. Accepts `progress` / `delta` / `final` / `error` callbacks and replies in Lark.
+6. Accepts HMAC-signed proactive notifications addressed to destination aliases.
+
+The service is one Node 22 process (TypeScript, Hono, SQLite, pino) packaged as a single container. Reference deployments are Railway and Fly.io.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  Lark["Lark Open Platform"] --> Intake["HTTP /lark/events or optional WS"]
+  Intake --> Policy["Verify, dedup, default-deny allowlist"]
+  Policy --> Runs["Run manager + SQLite history"]
+  Runs --> Trigger["Signed Grok Bot webhook"]
+  Trigger --> Routine["Fresh Grok Bot routine run"]
+  Routine --> Callback["POST /v1/runs/:id/events"]
+  Routine --> Notify["POST /v1/notify"]
+  Callback --> Reply["Reply in Lark"]
+  Notify --> Reply
+```
+
+Full design notes, contracts, and the phased roadmap live in [`ARCHITECTURE.md`](./ARCHITECTURE.md).
+
+## Features
+
+- `GET /healthz` always returns HTTP 200, including on first deploy before secrets are set
+- Lark URL verification, verification-token checks, optional encrypt-key signatures, and AES payload decryption
+- SQLite event deduplication and recent thread history
+- Default-deny allowlists for users, chats, and admins
+- Lark emoji reaction acknowledgement (`OnIt` by default) instead of a text ack message
+- Stripe-style Grok Bot trigger signatures (`t=<unix_sec>,v1=<hex_hmac>`)
+- Per-run capability tokens with constant-time verification
+- Proactive `POST /v1/notify` with HMAC, timestamp skew checks, nonce replay protection, and alias lookup
+- Structured pino logs with secret redaction
+- Fail-closed unconfigured routes without crashing the process
+- Dockerfile, Railway config, Fly.io config, and GitHub Actions CI
+
+## Deploy on Railway
+
+1. Create a new Railway project from this repository. Railway builds the root `Dockerfile`.
+2. Attach a **volume** mounted at `/data`. The container entrypoint fixes volume ownership and then drops to the unprivileged `bridge` user, so you do not need `RAILWAY_RUN_UID=0`.
+3. Set variables (seal the secrets):
+
+   | Variable | Example |
+   |---|---|
+   | `BRIDGE_DATA_DIR` | `/data` |
+   | `BRIDGE_PUBLIC_URL` | `https://<your-app-domain>` |
+   | `LARK_INGRESS` | `http` |
+   | `LARK_APP_ID` | Lark app id |
+   | `LARK_APP_SECRET` | Lark app secret |
+   | `LARK_VERIFICATION_TOKEN` | Lark verification token |
+   | `LARK_ENCRYPT_KEY` | optional encrypt key |
+   | `LARK_ALLOWED_USERS` | comma-separated open ids |
+   | `LARK_ALLOWED_CHATS` | comma-separated chat ids |
+   | `GROKBOT_WEBHOOK_URL` | routine webhook URL |
+   | `GROKBOT_SENDER_SECRET` | routine sender secret |
+   | `GROKBOT_CALLBACK_SECRET` | notify HMAC secret |
+   | `NOTIFY_ALIASES` | JSON alias map |
+
+4. Enable **public networking** and copy the generated HTTPS domain into `BRIDGE_PUBLIC_URL`.
+5. Keep app sleeping **off** and run a single replica.
+6. Verify:
+
+   ```bash
+   curl -fsS https://<your-app-domain>/healthz
+   ```
+
+   A healthy first deploy returns HTTP 200 even before Lark or Grok Bot secrets are filled in. `configured.lark` and `configured.grokbot` become `true` after those variables are set.
+
+Root [`railway.toml`](./railway.toml) records the Dockerfile builder, `/healthz` health check, and restart policy. Railway Config as Code is deprecated for new services; if the platform ignores the file, set the same values in the dashboard or apply [`.railway/railway.ts`](./.railway/railway.ts). Notes: [`deploy/railway/README.md`](./deploy/railway/README.md).
+
+## Deploy on Fly.io
+
+```bash
+fly launch --no-deploy --copy-config --config deploy/fly/fly.toml
+fly volumes create bridge_data --size 1 --region iad
+fly secrets set \
+  LARK_APP_ID=... \
+  LARK_APP_SECRET=... \
+  LARK_VERIFICATION_TOKEN=... \
+  GROKBOT_WEBHOOK_URL=... \
+  GROKBOT_SENDER_SECRET=... \
+  GROKBOT_CALLBACK_SECRET=... \
+  BRIDGE_PUBLIC_URL=https://<app>.fly.dev
+fly deploy --ha=false --config deploy/fly/fly.toml
+curl -fsS https://<app>.fly.dev/healthz
+```
+
+[`deploy/fly/fly.toml`](./deploy/fly/fly.toml) uses `shared-cpu-1x`, 256 MB RAM, a `/data` volume, and `/healthz` checks. Keep exactly one Machine.
+
+## Local Docker quickstart
+
+```bash
+cp .env.example .env
+# edit .env with local placeholders or real secrets
+docker compose up --build
+curl -fsS http://127.0.0.1:8080/healthz
+```
+
+Without Docker:
+
+```bash
+pnpm install
+cp .env.example .env
+pnpm dev
+```
+
+SQLite defaults to `/data/bridge.db` when `/data` is writable, otherwise `./data/bridge.db`.
+
+## Connecting Lark and Grok Bot
+
+### Lark Open Platform
+
+1. Create a custom Lark app and enable the bot capability.
+2. Grant message receive/send scopes needed for DMs and groups, plus permission to add message reactions.
+3. Choose **HTTP event subscription** for Railway/Fly.io.
+4. Set the request URL to `https://<your-app-domain>/lark/events`.
+5. Copy the verification token (and encrypt key, if you enable encryption) into the bridge variables.
+6. Subscribe to `im.message.receive_v1`.
+7. Add the bot to a test chat, then put that user or chat id on `LARK_ALLOWED_USERS` or `LARK_ALLOWED_CHATS`. Unlisted chats are denied.
+8. If you do not yet know the sender `open_id`, set `LOG_LEVEL=debug`, send the bot a DM, and look for `allowlist denial identifiers` in the logs. Info-level logs stay redacted and omit those ids.
+
+`LARK_INGRESS=ws` keeps the WebSocket adapter wired behind config for NAT/local setups. Production on Railway and Fly.io should use HTTP.
+
+### Grok Bot webhook routine
+
+1. Create a routine with a webhook trigger (`{ "type": "webhook" }`).
+2. Configure Stripe-style HMAC verification with the same sender secret as `GROKBOT_SENDER_SECRET` and header `X-Bridge-Signature` (or `GROKBOT_SIGNATURE_HEADER`).
+3. Give the routine a one-line instruction: `Handle Lark bridge events as described in the payload.`
+4. Store `GROKBOT_CALLBACK_SECRET` as a routine secret if the routine will call `/v1/notify`.
+5. Put the routine webhook URL in `GROKBOT_WEBHOOK_URL`.
+
+The trigger payload is self-describing. The routine reads `webhook_event`, answers the latest `message` using `history`, and POSTs events to `callback.url` with `Authorization: Bearer <callback.token>`.
+
+Example callback:
+
+```http
+POST /v1/runs/<run_id>/events
+Authorization: Bearer lbcap.v1....
+Content-Type: application/json
+
+{ "type": "final", "seq": 1, "markdown": "Here is the summary." }
+```
+
+Example notify:
+
+```http
+POST /v1/notify
+X-Bridge-Timestamp: 1766300000
+X-Bridge-Nonce: 7f3c2a
+X-Bridge-Signature: v1=<hex hmac of timestamp.nonce.body>
+Content-Type: application/json
+
+{ "alias": "ops-digest", "markdown": "Nightly report" }
+```
+
+## Environment variables
+
+| Variable | Purpose | Secret |
+|---|---|---|
+| `PORT` | Listen port | no |
+| `BRIDGE_PUBLIC_URL` | Public HTTPS origin used in callback URLs | no |
+| `SQLITE_PATH` | SQLite file path | no |
+| `BRIDGE_DATA_DIR` | Directory for `bridge.db` when `SQLITE_PATH` is unset | no |
+| `LARK_INGRESS` | `http`, `ws`, or `off` | no |
+| `LARK_API_BASE` | Lark Open API origin | no |
+| `LARK_APP_ID` | Lark app id | no |
+| `LARK_APP_SECRET` | Lark app secret | yes |
+| `LARK_VERIFICATION_TOKEN` | HTTP event verification token | yes |
+| `LARK_ENCRYPT_KEY` | Optional HTTP encrypt key | yes |
+| `LARK_ALLOWED_USERS` | DM allowlist | no |
+| `LARK_ALLOWED_CHATS` | Group allowlist | no |
+| `LARK_ADMINS` | Admin open ids | no |
+| `LARK_ACK_REACTION_EMOJI` | Ack reaction `emoji_type` (`OnIt`, `THUMBSUP`, `DONE`, `OK`). `off` or empty disables it | no |
+| `LOG_LEVEL` | pino level. Use `debug` to print allowlist denial ids | no |
+| `GROKBOT_WEBHOOK_URL` | Routine webhook URL | treat as secret |
+| `GROKBOT_SENDER_SECRET` | Trigger HMAC secret | yes |
+| `GROKBOT_SIGNATURE_HEADER` | Trigger signature header name | no |
+| `GROKBOT_CALLBACK_SECRET` | Notify HMAC secret | yes |
+| `BRIDGE_TOKEN_KEY` | Capability-token signing key | yes |
+| `NOTIFY_ALIASES` | JSON map of alias → chat id | no |
+
+See [`.env.example`](./.env.example) for placeholders.
+
+## Security
+
+- Grok Bot never receives the Lark App Secret or raw chat ids.
+- Secrets stay in platform variables. They do not belong in git, TOML, or Compose files.
+- `/healthz` exposes configuration booleans only.
+- Unconfigured Lark and notify routes return 503; the process stays up.
+- Logs redact authorization headers and token fields.
+- See [`SECURITY.md`](./SECURITY.md).
+
+## Development
+
+```bash
+pnpm install
+pnpm typecheck
+pnpm test
+pnpm build
+pnpm start
+```
+
+Tests cover `/healthz`, Lark URL verification and dedup, HMAC signing, capability tokens, SQLite, and a fake Lark ↔ fake Grok Bot callback flow.
+
+## License
+
+[MIT](./LICENSE)
