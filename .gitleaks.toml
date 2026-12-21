@@ -1,0 +1,15 @@
+title = "grok-bot-lark-bridge"
+
+[allowlist]
+description = "Synthetic fixture identifiers used in tests and docs"
+paths = [
+  '''tests/.*''',
+  '''\.env\.example''',
+]
+regexes = [
+  '''ou_test_[A-Za-z0-9_]+''',
+  '''oc_test_[A-Za-z0-9_]+''',
+  '''om_test_[A-Za-z0-9_]+''',
+  '''cli_test_app''',
+  '''replace_me''',
+]

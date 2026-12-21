@@ -1,0 +1,10 @@
+# Non-secret policy example. Secrets belong in environment variables only.
+ingress: http
+access:
+  require_mention: true
+egress:
+  pseudonymize_users: true
+history:
+  max_turns: 12
+  char_budget: 6000
+  retention_days: 30
