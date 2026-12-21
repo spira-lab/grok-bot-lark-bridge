@@ -13,8 +13,8 @@ Lark 要求尽快确认事件。Grok Bot 的 webhook 触发是异步的：POST �
 1. 通过 HTTP（`POST /lark/events`）或可选的 WebSocket 接收 Lark 事件。
 2. 校验、去重，并执行默认拒绝的白名单策略。
 3. 立即向 Lark 返回确认，并仅在私聊和 `@bot` 提及上添加可选表情回应。
-4. 向 Grok Bot 发送带签名的触发请求，包含最新消息、精简的近期上下文、可选的群聊/话题上下文、回调 URL 和单次运行能力令牌。
-5. 接收 `progress` / `delta` / `final` / `error` / `no_reply` 回调，并在确实需要回复时把内容发回 Lark。
+4. 向 Grok Bot 发送带签名的触发请求，包含精简的 webhook 预览、回调 URL、上下文 URL 和单次运行能力令牌。完整的会话/话题快照保留在桥接服务中。
+5. 接收 `progress` / `delta` / `final` / `error` / `no_reply` 回调，并在确实需要回复时把内容发回 Lark。当 webhook 预览被截断时，Grok Bot 还可以用同一能力令牌调用 `GET /v1/runs/:id/context`。
 6. 接收带 HMAC 签名的主动通知，目标只能是已登记的别名。
 
 服务是单个 Node 22 进程（TypeScript、Hono、SQLite、pino），打包成一个容器。参考部署平台是 Railway 和 Fly.io。
@@ -29,6 +29,7 @@ flowchart LR
   Runs --> Trigger["带签名的 Grok Bot webhook"]
   Trigger --> Routine["全新的 Grok Bot 例程运行"]
   Routine --> Callback["POST /v1/runs/:id/events"]
+  Routine --> Context["GET /v1/runs/:id/context"]
   Routine --> Notify["POST /v1/notify"]
   Callback --> Reply["在 Lark 中回复"]
   Notify --> Reply
@@ -44,6 +45,8 @@ flowchart LR
 - 对用户、群聊和管理员执行默认拒绝白名单
 - 仅在私聊和 `@bot` 提及时用 Lark 表情回应确认收到消息（默认 `OnIt`）；未提及机器人的群消息不会预先加表情
 - 可选拉取 Lark 群聊/话题近期消息（`LARK_FETCH_CONTEXT_MESSAGES`），供 Grok Bot 判断是否需要回复
+- 将 webhook 预览控制在 `GROKBOT_WEBHOOK_PREVIEW_BYTES` 以内，并把 `callback` 序列化在 `history` 和 `context_messages` 之前
+- 当 `context_truncated` 为 true 时，可通过 `GET /v1/runs/:id/context` 读取完整运行快照
 - 支持静默 `no_reply` 回调：结束本次运行，且不向 Lark 发送任何消息
 - Grok Bot 触发请求使用 Stripe 风格签名（`t=<unix_sec>,v1=<hex_hmac>`）
 - 单次运行能力令牌，校验使用恒定时间比较
@@ -148,7 +151,16 @@ pnpm dev
 4. 如果例程要调用 `/v1/notify`，把 `GROKBOT_CALLBACK_SECRET` 存为例程密钥。
 5. 把例程 webhook URL 写入 `GROKBOT_WEBHOOK_URL`。
 
-触发载荷是自描述的。例程读取 `webhook_event`，结合 `history` 和 `context_messages` 回答最新的 `message`，再向 `callback.url` 发送事件，并带上 `Authorization: Bearer <callback.token>`。群聊载荷还会包含 `mentioned_bot`、`chat_type` 和 `thread_id`。如果最新消息只是无关的同事闲聊，请发送 `no_reply`，不要发送 `final`。
+触发载荷是自描述的。例程读取 `webhook_event`，结合 `history` 和 `context_messages` 回答最新的 `message`，再向 `callback.url` 发送事件，并带上 `Authorization: Bearer <callback.token>`。群聊载荷还会包含 `mentioned_bot`、`chat_type` 和 `thread_id`。
+
+Grok Bot 会把传入的 `<webhook_event>` 截断到大约 4 KB。因此桥接服务会把 `callback` 放在路由字段之后、以及 `message`、`history`、`context_messages` 之前，确保 `callback.token` 靠近 JSON 开头。对外 webhook 是一份预览，大小受 `GROKBOT_WEBHOOK_PREVIEW_BYTES` 限制（默认 `3500`）。只要 `message`、`history.turns` 或 `context_messages` 有任何省略或裁剪，载荷就会设置 `context_truncated: true`。例程随后可以拉取完整快照：
+
+```http
+GET /v1/runs/<run_id>/context
+Authorization: Bearer lbcap.v1....
+```
+
+该接口与 `POST /v1/runs/:id/events` 使用同一单次运行能力令牌，并返回未截断的 `message`、`context_messages` 和 `history`。如果最新消息只是无关的同事闲聊，请发送 `no_reply`，不要发送 `final`。
 
 回复回调示例：
 
@@ -200,7 +212,7 @@ Content-Type: application/json
 | `LARK_ALLOWED_CHATS` | 群聊白名单 | 否 |
 | `LARK_ADMINS` | 管理员 open id | 否 |
 | `LARK_REQUIRE_MENTION` | 为 `true`（默认）时，非管理员未提及机器人的群消息会被忽略。设为 `false` 后会转发这些消息，由 Grok Bot 决定是否回复 | 否 |
-| `LARK_FETCH_CONTEXT_MESSAGES` | 写入触发载荷的近期 Lark 群聊/话题消息条数。默认 `15`。`0` 表示关闭拉取。失败时回退到本地 SQLite 历史 | 否 |
+| `LARK_FETCH_CONTEXT_MESSAGES` | 为本次运行保存、并在触发预览中展示的近期 Lark 群聊/话题消息条数。默认 `20`。`0` 表示关闭拉取。失败时回退到本地 SQLite 历史 | 否 |
 | `LARK_ACK_REACTION_EMOJI` | 确认表情的 `emoji_type`（`OnIt`、`THUMBSUP`、`DONE`、`OK`）。设为 `off` 或留空可关闭。仅用于私聊和 `@bot` 提及 | 否 |
 | `LOG_LEVEL` | pino 日志级别。设为 `debug` 可打印白名单拒绝时的 id | 否 |
 | `GROKBOT_WEBHOOK_URL` | 例程 webhook URL | 按密钥对待 |
@@ -208,7 +220,9 @@ Content-Type: application/json
 | `GROKBOT_SIGNATURE_HEADER` | 触发签名请求头名称 | 否 |
 | `GROKBOT_CALLBACK_SECRET` | 通知 HMAC 密钥 | 是 |
 | `BRIDGE_TOKEN_KEY` | 能力令牌签名密钥 | 是 |
-| `GROKBOT_MAX_TRIGGER_BYTES` | 触发载荷最大字节数。超出时会先丢弃最旧的 `context_messages` | 否 |
+| `GROKBOT_WEBHOOK_PREVIEW_BYTES` | 对外 webhook 预览的最大字节数。默认 `3500`，低于 Grok Bot 约 4 KB 的 `<webhook_event>` 上限。超出时会先丢弃最旧的 `context_messages`，再裁剪 `history.turns`，必要时再截断较长的 `message.text` | 否 |
+| `GROKBOT_MAX_CONTEXT_BYTES` | `GET /v1/runs/:id/context` 所保存完整上下文快照的最大字节数。默认 `65536` | 否 |
+| `GROKBOT_MAX_TRIGGER_BYTES` | 为兼容保留的旧触发大小参数。webhook 预览实际使用 `GROKBOT_WEBHOOK_PREVIEW_BYTES` | 否 |
 | `NOTIFY_ALIASES` | 别名到 chat id 的 JSON 映射 | 否 |
 
 占位示例见 [`.env.example`](./.env.example)。
@@ -232,7 +246,7 @@ pnpm build
 pnpm start
 ```
 
-测试覆盖 `/healthz`、Lark URL 校验与去重、HMAC 签名、能力令牌、SQLite、按场景添加确认表情、`no_reply` 完成运行、群聊/话题历史拉取、载荷大小预算，以及假 Lark 与假 Grok Bot 的回调闭环。
+测试覆盖 `/healthz`、Lark URL 校验与去重、HMAC 签名、能力令牌、SQLite、按场景添加确认表情、`no_reply` 完成运行、群聊/话题历史拉取、webhook 预览大小预算、`GET /v1/runs/:id/context`，以及假 Lark 与假 Grok Bot 的回调闭环。
 
 ## 许可证
 

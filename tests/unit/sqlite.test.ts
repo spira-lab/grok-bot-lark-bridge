@@ -32,6 +32,8 @@ describe("SQLite store", () => {
     expect(store.getRun("01RUN")?.status).toBe("running");
     expect(store.insertRunEvent("01RUN", 1, "final", "{}", 1500)).toBe(true);
     expect(store.insertRunEvent("01RUN", 1, "final", "{}", 1501)).toBe(false);
+    store.saveRunContext("01RUN", JSON.stringify({ run_id: "01RUN", message: { text: "hello" } }), 1000);
+    expect(store.getRunContext("01RUN")).toContain("hello");
 
     store.upsertAlias("ops-digest", "oc_test_ops", null, "ops");
     expect(store.getAlias("ops-digest")?.chatId).toBe("oc_test_ops");

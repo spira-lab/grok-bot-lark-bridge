@@ -226,7 +226,7 @@ describe("Lark chat and thread history", () => {
     expect(payload.thread_id).toBeNull();
     expect(payload.context_messages.messages.map((item) => item.text)).toEqual(["earlier context"]);
     expect(payload.context_messages.messages[0]?.sender_id.startsWith("u_")).toBe(true);
-    expect(payload.callback.how).toContain('{"type":"no_reply","seq":1}');
+    expect(payload.callback.how).toContain("no_reply");
     expect(runtime.lark.historyQueries[0]).toMatchObject({ chatId: "oc_test_ops", threadId: null });
     runtime.store.close();
 

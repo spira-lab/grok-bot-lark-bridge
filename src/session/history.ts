@@ -14,16 +14,37 @@ export function buildCompactHistory(
   scopeId: string,
   summary: string,
 ): CompactHistory {
-  const recent = store.listRecentTurns(scopeId, config.historyMaxTurns);
+  return buildHistory(store, scopeId, summary, config.historyMaxTurns, config.historyCharBudget, 800);
+}
+
+export function buildStoredHistory(
+  store: SqliteStore,
+  config: BridgeConfig,
+  scopeId: string,
+  summary: string,
+): CompactHistory {
+  const maxTurns = Math.max(config.historyMaxTurns, Math.min(config.historyMaxTurnsStored, 50));
+  return buildHistory(store, scopeId, summary, maxTurns, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY);
+}
+
+function buildHistory(
+  store: SqliteStore,
+  scopeId: string,
+  summary: string,
+  maxTurns: number,
+  charBudget: number,
+  clipChars: number,
+): CompactHistory {
+  const recent = store.listRecentTurns(scopeId, maxTurns);
   const selected: TurnRecord[] = [];
   let used = 0;
-  let truncated = recent.length >= config.historyMaxTurns;
+  let truncated = recent.length >= maxTurns;
 
   for (let i = recent.length - 1; i >= 0; i -= 1) {
     const turn = recent[i]!;
-    const clipped = clip(turn.text, 800);
+    const clipped = clip(turn.text, clipChars);
     const cost = clipped.length;
-    if (selected.length > 0 && used + cost > config.historyCharBudget) {
+    if (selected.length > 0 && used + cost > charBudget) {
       truncated = true;
       break;
     }
@@ -41,6 +62,6 @@ export function buildCompactHistory(
 }
 
 function clip(text: string, max: number): string {
-  if (text.length <= max) return text;
+  if (!Number.isFinite(max) || text.length <= max) return text;
   return `${text.slice(0, max - 1)}…`;
 }

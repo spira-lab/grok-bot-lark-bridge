@@ -3,12 +3,19 @@ import type { BridgeConfig } from "../config.js";
 import { hashCapabilityToken, mintCapabilityToken } from "../auth/capability.js";
 import { ulid } from "../core/ids.js";
 import { triggerWithRetry, type FetchLike } from "../grokbot/connector.js";
-import { buildTriggerPayload, shrinkPayload, type ContextMessage, type TriggerContext } from "../grokbot/payload.js";
+import {
+  budgetStoredContext,
+  buildRunContextSnapshot,
+  buildTriggerPayload,
+  previewWebhookPayload,
+  type ContextMessage,
+  type TriggerContext,
+} from "../grokbot/payload.js";
 import type { LarkClient, LarkHistoryMessage, NormalizedMessage } from "../lark/types.js";
 import { scopeKeyFor } from "../lark/normalize.js";
 import type { Logger } from "../logger.js";
 import { evaluateAccess } from "../policy/access.js";
-import { buildCompactHistory } from "../session/history.js";
+import { buildStoredHistory } from "../session/history.js";
 import type { SqliteStore } from "../store/sqlite.js";
 
 export type RunManagerDeps = {
@@ -104,6 +111,7 @@ export class RunManager {
       void this.dequeue(run.scopeId);
     }
     this.deps.store.sweepHistory(this.now(), this.deps.config.historyRetentionDays, this.deps.config.historyMaxTurnsStored);
+    this.deps.store.sweepRunContexts(this.now(), this.deps.config.historyRetentionDays);
   }
 
   private async dequeue(scopeId: string): Promise<void> {
@@ -147,7 +155,7 @@ export class RunManager {
       return;
     }
 
-    const history = buildCompactHistory(
+    const history = buildStoredHistory(
       store,
       config,
       scopeId,
@@ -160,6 +168,22 @@ export class RunManager {
     }
 
     const contextMessages = await this.loadGroupContext(message);
+    const actorId = pseudonymize(config, tokenKey, message.senderOpenId);
+    const snapshot = budgetStoredContext(
+      buildRunContextSnapshot({
+        runId,
+        scopeId,
+        chatType: message.chatType,
+        mentionedBot: message.mentionedBot,
+        threadId: message.threadId,
+        actorId,
+        text: message.text,
+        history,
+        contextMessages,
+      }),
+      config.maxContextBytes,
+    );
+    store.saveRunContext(runId, JSON.stringify(snapshot), now);
 
     const payload = buildTriggerPayload({
       runId,
@@ -167,18 +191,20 @@ export class RunManager {
       scopeId,
       sourceKind: message.chatType === "p2p" ? "im_dm" : message.threadId ? "im_topic" : "im_group",
       chatLabel: message.chatType === "p2p" ? "dm" : "group",
-      actorId: pseudonymize(config, tokenKey, message.senderOpenId),
+      actorId,
       mentionedBot: message.mentionedBot,
       chatType: message.chatType,
       threadId: message.threadId,
-      text: message.text,
-      history,
-      contextMessages,
+      text: snapshot.message.text,
+      history: snapshot.history,
+      contextMessages: snapshot.context_messages,
       callbackUrl: `${config.publicUrl}/v1/runs/${runId}/events`,
+      contextUrl: `${config.publicUrl}/v1/runs/${runId}/context`,
       token,
       expiresAt: Math.floor((expiresAt + 60_000) / 1000),
     });
-    const rawBody = shrinkPayload(payload, config.maxTriggerBytes);
+    const preview = previewWebhookPayload(payload, config.webhookPreviewBytes);
+    const rawBody = preview.body;
 
     store.updateRun(runId, { status: "triggering" });
     const result = await triggerWithRetry(
@@ -277,7 +303,7 @@ export function selectContextMessages(
     messages: window.map((item) => ({
       sender_id: item.senderId ? mapSenderId(item.senderId) : "unknown",
       sender_type: item.senderType || "user",
-      text: clipContext(item.text, 800),
+      text: item.text,
       at: item.createTimeMs,
     })),
   };
@@ -294,11 +320,6 @@ function contextNote(message: NormalizedMessage, fetched: boolean): string {
     return "Recent messages from this Lark thread, oldest first. The triggering message is omitted. Use this context plus mentioned_bot to decide whether to reply or send no_reply.";
   }
   return "Recent messages from this Lark group chat, oldest first. The triggering message is omitted. Use this context plus mentioned_bot to decide whether to reply or send no_reply.";
-}
-
-function clipContext(text: string, max: number): string {
-  if (text.length <= max) return text;
-  return `${text.slice(0, max - 1)}…`;
 }
 
 function pseudonymize(config: BridgeConfig, tokenKey: string, openId: string): string {
