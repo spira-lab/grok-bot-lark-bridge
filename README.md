@@ -12,9 +12,9 @@ Lark expects a fast acknowledgement. Grok Bot webhook triggers are asynchronous:
 
 1. Receives Lark events over HTTP (`POST /lark/events`) or optional WebSocket ingress.
 2. Verifies, deduplicates, and applies a default-deny allowlist.
-3. Acknowledges Lark immediately, then adds an optional emoji reaction on the user's message.
-4. POSTs a signed trigger to Grok Bot with the latest message, compact recent history, a callback URL, and a per-run capability token.
-5. Accepts `progress` / `delta` / `final` / `error` callbacks and replies in Lark.
+3. Acknowledges Lark immediately, then adds an optional emoji reaction on DMs and `@bot` mentions.
+4. POSTs a signed trigger to Grok Bot with the latest message, compact recent history, optional group/thread context, a callback URL, and a per-run capability token.
+5. Accepts `progress` / `delta` / `final` / `error` / `no_reply` callbacks and replies in Lark when a response is warranted.
 6. Accepts HMAC-signed proactive notifications addressed to destination aliases.
 
 The service is one Node 22 process (TypeScript, Hono, SQLite, pino) packaged as a single container. Reference deployments are Railway and Fly.io.
@@ -42,7 +42,9 @@ Full design notes, contracts, and the phased roadmap live in [`ARCHITECTURE.md`]
 - Lark URL verification, verification-token checks, optional encrypt-key signatures, and AES payload decryption
 - SQLite event deduplication and recent thread history
 - Default-deny allowlists for users, chats, and admins
-- Lark emoji reaction acknowledgement (`OnIt` by default) instead of a text ack message
+- Lark emoji reaction acknowledgement (`OnIt` by default) on DMs and `@bot` mentions; unmentioned group messages skip the upfront reaction
+- Optional Lark group/thread history (`LARK_FETCH_CONTEXT_MESSAGES`) so Grok Bot can decide whether to reply
+- Silent `no_reply` callback that completes a run without posting in Lark
 - Stripe-style Grok Bot trigger signatures (`t=<unix_sec>,v1=<hex_hmac>`)
 - Per-run capability tokens with constant-time verification
 - Proactive `POST /v1/notify` with HMAC, timestamp skew checks, nonce replay protection, and alias lookup
@@ -127,13 +129,14 @@ SQLite defaults to `/data/bridge.db` when `/data` is writable, otherwise `./data
 ### Lark Open Platform
 
 1. Create a custom Lark app and enable the bot capability.
-2. Grant message receive/send scopes needed for DMs and groups, plus permission to add message reactions.
+2. Grant message receive/send scopes needed for DMs and groups, plus permission to add message reactions. To receive every group message and fetch recent group history, also grant `im:message.group_msg` (Read all messages in associated group chat). Without that scope, keep `LARK_REQUIRE_MENTION=true` and rely on `@bot` mentions.
 3. Choose **HTTP event subscription** for Railway/Fly.io.
 4. Set the request URL to `https://<your-app-domain>/lark/events`.
 5. Copy the verification token (and encrypt key, if you enable encryption) into the bridge variables.
 6. Subscribe to `im.message.receive_v1`.
 7. Add the bot to a test chat, then put that user or chat id on `LARK_ALLOWED_USERS` or `LARK_ALLOWED_CHATS`. Unlisted chats are denied.
-8. If you do not yet know the sender `open_id`, set `LOG_LEVEL=debug`, send the bot a DM, and look for `allowlist denial identifiers` in the logs. Info-level logs stay redacted and omit those ids.
+8. Leave `LARK_REQUIRE_MENTION=true` if the bot should only wake on `@bot` mentions. Set `LARK_REQUIRE_MENTION=false` when Grok Bot should read unmentioned group messages, use recent group/thread context, and stay quiet with `no_reply` on unrelated teammate chatter.
+9. If you do not yet know the sender `open_id`, set `LOG_LEVEL=debug`, send the bot a DM, and look for `allowlist denial identifiers` in the logs. Info-level logs stay redacted and omit those ids.
 
 `LARK_INGRESS=ws` keeps the WebSocket adapter wired behind config for NAT/local setups. Production on Railway and Fly.io should use HTTP.
 
@@ -145,9 +148,9 @@ SQLite defaults to `/data/bridge.db` when `/data` is writable, otherwise `./data
 4. Store `GROKBOT_CALLBACK_SECRET` as a routine secret if the routine will call `/v1/notify`.
 5. Put the routine webhook URL in `GROKBOT_WEBHOOK_URL`.
 
-The trigger payload is self-describing. The routine reads `webhook_event`, answers the latest `message` using `history`, and POSTs events to `callback.url` with `Authorization: Bearer <callback.token>`.
+The trigger payload is self-describing. The routine reads `webhook_event`, answers the latest `message` using `history` and `context_messages`, and POSTs events to `callback.url` with `Authorization: Bearer <callback.token>`. Group payloads also include `mentioned_bot`, `chat_type`, and `thread_id`. If the latest message is unrelated teammate chatter, POST `no_reply` instead of `final`.
 
-Example callback:
+Example reply callback:
 
 ```http
 POST /v1/runs/<run_id>/events
@@ -155,6 +158,16 @@ Authorization: Bearer lbcap.v1....
 Content-Type: application/json
 
 { "type": "final", "seq": 1, "markdown": "Here is the summary." }
+```
+
+Example silent callback:
+
+```http
+POST /v1/runs/<run_id>/events
+Authorization: Bearer lbcap.v1....
+Content-Type: application/json
+
+{ "type": "no_reply", "seq": 1, "reason": "unrelated teammate chatter" }
 ```
 
 Example notify:
@@ -186,13 +199,16 @@ Content-Type: application/json
 | `LARK_ALLOWED_USERS` | DM allowlist | no |
 | `LARK_ALLOWED_CHATS` | Group allowlist | no |
 | `LARK_ADMINS` | Admin open ids | no |
-| `LARK_ACK_REACTION_EMOJI` | Ack reaction `emoji_type` (`OnIt`, `THUMBSUP`, `DONE`, `OK`). `off` or empty disables it | no |
+| `LARK_REQUIRE_MENTION` | When `true` (default), unmentioned group messages from non-admins are ignored. Set `false` to forward them so Grok Bot can decide whether to reply | no |
+| `LARK_FETCH_CONTEXT_MESSAGES` | Recent Lark group/thread messages to include in the trigger payload. Default `15`. `0` disables fetching. Failures fall back to local SQLite history | no |
+| `LARK_ACK_REACTION_EMOJI` | Ack reaction `emoji_type` (`OnIt`, `THUMBSUP`, `DONE`, `OK`). `off` or empty disables it. Added only for DMs and `@bot` mentions | no |
 | `LOG_LEVEL` | pino level. Use `debug` to print allowlist denial ids | no |
 | `GROKBOT_WEBHOOK_URL` | Routine webhook URL | treat as secret |
 | `GROKBOT_SENDER_SECRET` | Trigger HMAC secret | yes |
 | `GROKBOT_SIGNATURE_HEADER` | Trigger signature header name | no |
 | `GROKBOT_CALLBACK_SECRET` | Notify HMAC secret | yes |
 | `BRIDGE_TOKEN_KEY` | Capability-token signing key | yes |
+| `GROKBOT_MAX_TRIGGER_BYTES` | Maximum trigger payload size. Oldest `context_messages` are dropped first | no |
 | `NOTIFY_ALIASES` | JSON map of alias → chat id | no |
 
 See [`.env.example`](./.env.example) for placeholders.
@@ -216,7 +232,7 @@ pnpm build
 pnpm start
 ```
 
-Tests cover `/healthz`, Lark URL verification and dedup, HMAC signing, capability tokens, SQLite, and a fake Lark ↔ fake Grok Bot callback flow.
+Tests cover `/healthz`, Lark URL verification and dedup, HMAC signing, capability tokens, SQLite, selective ack reactions, `no_reply` completion, group/thread history fetching, payload budgeting, and a fake Lark ↔ fake Grok Bot callback flow.
 
 ## License
 

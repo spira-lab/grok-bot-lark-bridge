@@ -6,7 +6,7 @@ import { loadConfig, type BridgeConfig } from "../src/config.js";
 import { createLogger } from "../src/logger.js";
 import { RunManager } from "../src/runs/manager.js";
 import { openStore, type SqliteStore } from "../src/store/sqlite.js";
-import type { LarkClient } from "../src/lark/types.js";
+import type { LarkClient, LarkHistoryMessage, LarkHistoryQuery } from "../src/lark/types.js";
 
 export const TEST_TOKEN_KEY = "test-capability-token-key-32bytes!!";
 
@@ -15,6 +15,9 @@ export class MemoryLarkClient implements LarkClient {
   sent: Array<{ chatId: string; text: string; threadId?: string | null }> = [];
   reactions: Array<{ messageId: string; emojiType: string }> = [];
   failReaction = false;
+  historyMessages: LarkHistoryMessage[] = [];
+  historyQueries: LarkHistoryQuery[] = [];
+  failHistory = false;
 
   async replyText(messageId: string, text: string, replyInThread: boolean): Promise<void> {
     this.replies.push({ messageId, text, replyInThread });
@@ -29,6 +32,14 @@ export class MemoryLarkClient implements LarkClient {
       throw new Error("reaction_failed");
     }
     this.reactions.push({ messageId, emojiType });
+  }
+
+  async listRecentMessages(query: LarkHistoryQuery): Promise<LarkHistoryMessage[]> {
+    this.historyQueries.push(query);
+    if (this.failHistory) {
+      throw new Error("lark_api_failed");
+    }
+    return this.historyMessages.slice(-query.limit);
   }
 }
 

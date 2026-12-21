@@ -64,6 +64,7 @@ export type BridgeConfig = {
   historyCharBudget: number;
   historyRetentionDays: number;
   historyMaxTurnsStored: number;
+  fetchContextMessages: number;
   runTtlMs: number;
   staleEventMs: number;
   maxTriggerBytes: number;
@@ -165,6 +166,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
     historyCharBudget: envInt(env, "HISTORY_CHAR_BUDGET", 6000),
     historyRetentionDays: envInt(env, "HISTORY_RETENTION_DAYS", 30),
     historyMaxTurnsStored: envInt(env, "HISTORY_MAX_TURNS_STORED", 200),
+    fetchContextMessages: clampFetchContextMessages(envInt(env, "LARK_FETCH_CONTEXT_MESSAGES", 15)),
     runTtlMs: envInt(env, "RUN_TTL_MS", 10 * 60 * 1000),
     staleEventMs: envInt(env, "STALE_EVENT_MS", 30 * 60 * 1000),
     maxTriggerBytes: envInt(env, "GROKBOT_MAX_TRIGGER_BYTES", 32_768),
@@ -174,6 +176,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
 
   mkdirSync(dirname(config.sqlitePath), { recursive: true });
   return config;
+}
+
+export function clampFetchContextMessages(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(50, Math.floor(value));
 }
 
 export function parseAckReactionEmoji(env: NodeJS.ProcessEnv = process.env): string | null {
