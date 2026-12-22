@@ -314,6 +314,7 @@ Inbound webhook `message.text` and fetched `context_messages` use the same `post
 | `LARK_ALLOWED_CHATS` | Group allowlist | no |
 | `LARK_ADMINS` | Admin open ids | no |
 | `LARK_REQUIRE_MENTION` | When `true` (default), unmentioned group messages from non-admins are ignored. Set `false` to forward them so Grok Bot can decide whether to reply | no |
+| `OFFLINE_REPLY_TEXT` | When set, allowlisted DMs and `@bot` mentions get this fixed reply and Grok Bot is not triggered. Leave empty for normal operation | no |
 | `LARK_FETCH_CONTEXT_MESSAGES` | Recent Lark group/thread messages stored for the run and previewed in the trigger payload. Default `20`. `0` disables fetching. Failures fall back to local SQLite history | no |
 | `LARK_ACK_REACTION_EMOJI` | Ack reaction `emoji_type` (`OnIt`, `THUMBSUP`, `DONE`, `OK`). `off` or empty disables it. Added only for DMs and `@bot` mentions | no |
 | `LOG_LEVEL` | pino level. Use `debug` to print allowlist denial ids | no |

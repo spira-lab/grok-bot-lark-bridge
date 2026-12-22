@@ -314,6 +314,7 @@ Authorization: Bearer <BRIDGE_PROACTIVE_TOKEN>
 | `LARK_ALLOWED_CHATS` | 群聊白名单 | 否 |
 | `LARK_ADMINS` | 管理员 open id | 否 |
 | `LARK_REQUIRE_MENTION` | 为 `true`（默认）时，非管理员未提及机器人的群消息会被忽略。设为 `false` 后会转发这些消息，由 Grok Bot 决定是否回复 | 否 |
+| `OFFLINE_REPLY_TEXT` | 设置后，白名单内的私聊和 `@bot` 消息会收到这条固定回复，且不会触发 Grok Bot。正常运行时留空 | 否 |
 | `LARK_FETCH_CONTEXT_MESSAGES` | 为本次运行保存、并在触发预览中展示的近期 Lark 群聊/话题消息条数。默认 `20`。`0` 表示关闭拉取。失败时回退到本地 SQLite 历史 | 否 |
 | `LARK_ACK_REACTION_EMOJI` | 确认表情的 `emoji_type`（`OnIt`、`THUMBSUP`、`DONE`、`OK`）。设为 `off` 或留空可关闭。仅用于私聊和 `@bot` 提及 | 否 |
 | `LOG_LEVEL` | pino 日志级别。设为 `debug` 可打印白名单拒绝时的 id | 否 |

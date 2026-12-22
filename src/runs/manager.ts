@@ -65,6 +65,18 @@ export class RunManager {
       return;
     }
 
+    if (config.offlineReplyText) {
+      // Offline mode: answer direct messages and @bot mentions with fixed text and never wake Grok Bot.
+      if (message.chatType === "p2p" || message.mentionedBot) {
+        try {
+          await lark.replyText(message.messageId, config.offlineReplyText, Boolean(message.threadId));
+        } catch (error) {
+          logger.warn({ err: error, eventId: message.eventId }, "failed to send offline reply");
+        }
+      }
+      return;
+    }
+
     const scopeKey = scopeKeyFor(message);
     let scope = store.getScopeByKey(scopeKey);
     if (!scope) {
