@@ -17,22 +17,46 @@ export const MAX_RESOURCE_BYTES = 20 * 1024 * 1024;
 const THREAD_PAGE_SIZE = 50;
 const MAX_THREAD_PAGES = 20;
 
+type MarkdownPostElement =
+  | { tag: "md"; text: string }
+  | { tag: "at"; user_id: string }
+  | { tag: "text"; text: string };
+
 type MarkdownPostLocale = {
   title: string;
-  content: Array<Array<{ tag: "md"; text: string }>>;
+  content: MarkdownPostElement[][];
 };
 
 /**
  * Lark `im/v1` send and reply expect `content` as a JSON string.
  * Both locales carry the same Markdown so either client language renders it.
  * An empty title keeps the message a normal chat bubble.
+ * Native `at` tags, when present, occupy their own first paragraph because
+ * Lark `md` cannot share a line with other tags.
  */
-export function markdownPostContent(markdown: string): string {
+export function markdownPostContent(markdown: string, mentionUserIds: readonly string[] = []): string {
+  const content: MarkdownPostElement[][] = [];
+  if (mentionUserIds.length > 0) {
+    const mentionLine: MarkdownPostElement[] = [];
+    for (const userId of mentionUserIds) {
+      if (mentionLine.length > 0) mentionLine.push({ tag: "text", text: " " });
+      mentionLine.push({ tag: "at", user_id: userId });
+    }
+    mentionLine.push({ tag: "text", text: " " });
+    content.push(mentionLine);
+  }
+  content.push([{ tag: "md", text: markdown }]);
   const locale: MarkdownPostLocale = {
     title: "",
-    content: [[{ tag: "md", text: markdown }]],
+    content,
   };
   return JSON.stringify({ zh_cn: locale, en_us: locale });
+}
+
+function chunkPostContents(text: string, mentionUserIds?: readonly string[]): string[] {
+  return chunkText(text).map((chunk, index) =>
+    markdownPostContent(chunk, index === 0 ? mentionUserIds : undefined),
+  );
 }
 
 type TokenCache = {
@@ -63,13 +87,18 @@ export class HttpLarkClient implements LarkClient {
     private readonly fetchImpl: FetchLike = fetch,
   ) {}
 
-  async replyText(messageId: string, text: string, replyInThread: boolean): Promise<string[]> {
+  async replyText(
+    messageId: string,
+    text: string,
+    replyInThread: boolean,
+    mentionUserIds?: readonly string[],
+  ): Promise<string[]> {
     const token = await this.tenantToken();
     const ids: string[] = [];
-    for (const chunk of chunkText(text)) {
+    for (const content of chunkPostContents(text, mentionUserIds)) {
       const body = await this.request(`/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/reply`, token, {
         msg_type: "post",
-        content: markdownPostContent(chunk),
+        content,
         reply_in_thread: replyInThread,
       });
       const id = messageIdFrom(body);
@@ -78,14 +107,19 @@ export class HttpLarkClient implements LarkClient {
     return ids;
   }
 
-  async sendText(chatId: string, text: string): Promise<string[]> {
+  async sendText(
+    chatId: string,
+    text: string,
+    _threadId?: string | null,
+    mentionUserIds?: readonly string[],
+  ): Promise<string[]> {
     const token = await this.tenantToken();
     const ids: string[] = [];
-    for (const chunk of chunkText(text)) {
+    for (const content of chunkPostContents(text, mentionUserIds)) {
       const body = await this.request(`/open-apis/im/v1/messages?receive_id_type=chat_id`, token, {
         receive_id: chatId,
         msg_type: "post",
-        content: markdownPostContent(chunk),
+        content,
       });
       const id = messageIdFrom(body);
       if (id) ids.push(id);
@@ -302,10 +336,20 @@ export class HttpLarkClient implements LarkClient {
 }
 
 export class NoopLarkClient implements LarkClient {
-  async replyText(): Promise<string[]> {
+  async replyText(
+    _messageId?: string,
+    _text?: string,
+    _replyInThread?: boolean,
+    _mentionUserIds?: readonly string[],
+  ): Promise<string[]> {
     return [];
   }
-  async sendText(): Promise<string[]> {
+  async sendText(
+    _chatId?: string,
+    _text?: string,
+    _threadId?: string | null,
+    _mentionUserIds?: readonly string[],
+  ): Promise<string[]> {
     return [];
   }
   async replyImage(): Promise<string> {

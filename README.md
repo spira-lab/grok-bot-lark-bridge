@@ -60,6 +60,7 @@ Full design notes, contracts, and the phased roadmap live in [`ARCHITECTURE.md`]
 - Proactive `POST /v1/notify` with HMAC, timestamp skew checks, nonce replay protection, and alias lookup
 - Authenticated `POST /v1/lark/images` and `POST /v1/lark/messages` for async follow-ups, thread replies, and screenshots after the per-run callback token expires
 - Outbound Markdown (callback `final` / `error`, notify, and `POST /v1/lark/messages`) is a Lark `post` with an `md` tag, so bold, code, links, and lists render in the chat bubble
+- Optional `mention_user_ids` on callback `final` events and `POST /v1/lark/messages` prepends native Lark `at` tags so the mentioned users receive a real `@` notification
 - Authenticated `GET /v1/lark/threads/:threadId/messages` and `GET /v1/lark/messages/:messageId/resources/:fileKey` to read a full thread, including `post` and image messages, and download attached images or files
 - Trigger payloads include `chat_id`, `message_id`, and `root_id` when present so a later routine can address the same chat or thread
 - Structured pino logs with secret redaction
@@ -185,6 +186,18 @@ Content-Type: application/json
 
 `final` and `error` replies are Lark rich-text posts (`msg_type: "post"`), so Markdown renders in a normal chat bubble. `content` is a JSON string with empty-title `zh_cn` and `en_us` locales. Each locale has one paragraph, `[{ "tag": "md", "text": "<markdown>" }]`. `reply_in_thread` is true when the inbound message belongs to a thread. Markdown longer than 3500 characters is split across messages. An `error` callback uses the same post shape with the text `Grok Bot error: <message>`. `POST /v1/notify` uses the same post body.
 
+To trigger a real Lark `@` notification, include optional `mention_user_ids` on a `final` callback:
+
+```http
+POST /v1/runs/<run_id>/events
+Authorization: Bearer lbcap.v1....
+Content-Type: application/json
+
+{ "type": "final", "seq": 1, "markdown": "Please confirm this summary.", "mention_user_ids": ["ou_xxxxxxxx"] }
+```
+
+`mention_user_ids` is an array of Lark `open_id` values (`ou_...`). Pass `"all"` only when the bot should mention everyone in the chat. Empty strings are ignored, duplicates are removed, and at most 20 unique ids are accepted. When the list is non-empty, the first outbound chunk prepends a native `at` paragraph (`{ "tag": "at", "user_id": "ou_..." }` entries separated by spaces) before the Markdown paragraph. Later chunks stay Markdown-only so each user is notified once. Omit the field, or send an empty list, to keep the existing `md`-only post body.
+
 Example silent callback:
 
 ```http
@@ -230,13 +243,14 @@ Content-Type: application/json
   "chat_id": "oc_xxxxxxxx",
   "reply_to_message_id": "om_xxxxxxxx",
   "markdown": "Here is the screenshot from the later run.",
-  "image_keys": ["img_xxxxxxxx"]
+  "image_keys": ["img_xxxxxxxx"],
+  "mention_user_ids": ["ou_xxxxxxxx"]
 }
 ```
 
 `POST /v1/lark/images` also accepts a raw `image/png`, `image/jpeg`, `image/webp`, or `image/gif` body, with an optional `?filename=` query parameter. Images larger than 10 MB return HTTP 413. A successful upload returns `{ "image_key": "img_xxxxxxxx" }`.
 
-`POST /v1/lark/messages` needs `chat_id` or `reply_to_message_id`, plus `markdown` and/or up to 10 `image_keys`. When `reply_to_message_id` is set, `reply_in_thread` defaults to `true`. If `LARK_ALLOWED_CHATS` is non-empty, the resolved chat must be on that allowlist. A successful send returns `{ "ok": true, "message_ids": ["om_xxxxxxxx"] }`. `markdown` uses the same `post` / `md` body as callback replies. Each `image_key` stays a separate `msg_type: "image"` message whose `content` is the JSON string `{ "image_key": "<key>" }`.
+`POST /v1/lark/messages` needs `chat_id` or `reply_to_message_id`, plus `markdown` and/or up to 10 `image_keys`. Optional `mention_user_ids` uses the same native `at` rendering as a `final` callback. When `reply_to_message_id` is set, `reply_in_thread` defaults to `true`. If `LARK_ALLOWED_CHATS` is non-empty, the resolved chat must be on that allowlist. A successful send returns `{ "ok": true, "message_ids": ["om_xxxxxxxx"] }`. `markdown` uses the same `post` / `md` body as callback replies. Each `image_key` stays a separate `msg_type: "image"` message whose `content` is the JSON string `{ "image_key": "<key>" }`.
 
 Read a thread, then download an attached image with the same Bearer token:
 
@@ -336,7 +350,7 @@ pnpm build
 pnpm start
 ```
 
-Tests cover `/healthz`, Lark URL verification and dedup, HMAC signing, capability tokens, SQLite, selective ack reactions, `no_reply` completion, group/thread history fetching, `post` and image text extraction, webhook preview budgeting, `GET /v1/runs/:id/context`, proactive Lark image uploads and messages, thread reads, message resource downloads, and a fake Lark ↔ fake Grok Bot callback flow.
+Tests cover `/healthz`, Lark URL verification and dedup, HMAC signing, capability tokens, SQLite, selective ack reactions, `no_reply` completion, group/thread history fetching, `post` and image text extraction, native outbound `@` mentions, webhook preview budgeting, `GET /v1/runs/:id/context`, proactive Lark image uploads and messages, thread reads, message resource downloads, and a fake Lark ↔ fake Grok Bot callback flow.
 
 ## License
 

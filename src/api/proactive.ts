@@ -4,6 +4,7 @@ import { isLarkConfigured, isProactiveConfigured, type BridgeConfig } from "../c
 import type { LarkClient } from "../lark/types.js";
 import type { Logger } from "../logger.js";
 import type { SqliteStore } from "../store/sqlite.js";
+import { parseMentionUserIds } from "../lark/mentions.js";
 import { proactiveImageJsonSchema, proactiveMessageSchema } from "./schemas.js";
 
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -63,6 +64,8 @@ export function registerProactiveRoutes(app: Hono, deps: ProactiveDeps): void {
     const replyTo = parsed.data.reply_to_message_id?.trim() || undefined;
     const markdown = parsed.data.markdown?.trim() || undefined;
     const imageKeys = (parsed.data.image_keys ?? []).map((key) => key.trim()).filter(Boolean);
+    const mentions = parseMentionUserIds(parsed.data.mention_user_ids);
+    if (!mentions.ok) return c.json({ ok: false, error: "invalid_message" }, 400);
 
     if (!chatId && !replyTo) {
       return c.json({ ok: false, error: "missing_target" }, 400);
@@ -80,9 +83,9 @@ export function registerProactiveRoutes(app: Hono, deps: ProactiveDeps): void {
     try {
       if (markdown) {
         if (replyTo) {
-          messageIds.push(...(await deps.lark.replyText(replyTo, markdown, replyInThread)));
+          messageIds.push(...(await deps.lark.replyText(replyTo, markdown, replyInThread, mentions.ids)));
         } else if (chatId) {
-          messageIds.push(...(await deps.lark.sendText(chatId, markdown)));
+          messageIds.push(...(await deps.lark.sendText(chatId, markdown, undefined, mentions.ids)));
         }
       }
 
