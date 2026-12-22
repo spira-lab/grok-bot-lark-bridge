@@ -3,6 +3,7 @@ import { hashCapabilityToken, mintCapabilityToken } from "../../src/auth/capabil
 import { createApp } from "../../src/app.js";
 import { loadConfig } from "../../src/config.js";
 import { chunkText, HttpLarkClient, markdownPostContent } from "../../src/lark/client.js";
+import { MAX_MENTION_USER_IDS } from "../../src/lark/mentions.js";
 import { createLogger } from "../../src/logger.js";
 import { RunManager } from "../../src/runs/manager.js";
 import { openStore } from "../../src/store/sqlite.js";
@@ -40,15 +41,34 @@ function messageCalls(calls: RecordedCall[]): RecordedCall[] {
   return calls.filter((call) => call.url.includes("/open-apis/im/v1/messages"));
 }
 
-function expectMarkdownPost(raw: string, markdown: string, extra: Record<string, unknown> = {}): void {
+function mentionParagraph(userIds: string[]): Array<{ tag: string; user_id?: string; text?: string }> {
+  const line: Array<{ tag: string; user_id?: string; text?: string }> = [];
+  for (const userId of userIds) {
+    if (line.length > 0) line.push({ tag: "text", text: " " });
+    line.push({ tag: "at", user_id: userId });
+  }
+  line.push({ tag: "text", text: " " });
+  return line;
+}
+
+function expectMarkdownPost(
+  raw: string,
+  markdown: string,
+  extra: Record<string, unknown> = {},
+  mentionUserIds: string[] = [],
+): void {
   const body = JSON.parse(raw) as { msg_type?: string; content?: unknown };
   expect(body.msg_type).toBe("post");
   expect(typeof body.content).toBe("string");
-  expect(body.content).toBe(markdownPostContent(markdown));
+  expect(body.content).toBe(markdownPostContent(markdown, mentionUserIds));
   expect(raw).toContain('"content":"{\\"zh_cn\\"');
+  const paragraphs =
+    mentionUserIds.length > 0
+      ? [mentionParagraph(mentionUserIds), [{ tag: "md", text: markdown }]]
+      : [[{ tag: "md", text: markdown }]];
   expect(JSON.parse(String(body.content))).toEqual({
-    zh_cn: { title: "", content: [[{ tag: "md", text: markdown }]] },
-    en_us: { title: "", content: [[{ tag: "md", text: markdown }]] },
+    zh_cn: { title: "", content: paragraphs },
+    en_us: { title: "", content: paragraphs },
   });
   expect(body).toMatchObject(extra);
 }
@@ -110,6 +130,40 @@ describe("markdown post content", () => {
       en_us: { title: "", content: [[{ tag: "md", text: MARKDOWN }]] },
     });
   });
+
+  it("keeps the existing md-only payload when mention ids are omitted or empty", () => {
+    expect(markdownPostContent(MARKDOWN, [])).toBe(markdownPostContent(MARKDOWN));
+  });
+
+  it("prepends native at tags on their own first paragraph", () => {
+    const content = markdownPostContent(MARKDOWN, ["ou_test_alice", "ou_test_bob"]);
+    expect(JSON.parse(content)).toEqual({
+      zh_cn: {
+        title: "",
+        content: [
+          [
+            { tag: "at", user_id: "ou_test_alice" },
+            { tag: "text", text: " " },
+            { tag: "at", user_id: "ou_test_bob" },
+            { tag: "text", text: " " },
+          ],
+          [{ tag: "md", text: MARKDOWN }],
+        ],
+      },
+      en_us: {
+        title: "",
+        content: [
+          [
+            { tag: "at", user_id: "ou_test_alice" },
+            { tag: "text", text: " " },
+            { tag: "at", user_id: "ou_test_bob" },
+            { tag: "text", text: " " },
+          ],
+          [{ tag: "md", text: MARKDOWN }],
+        ],
+      },
+    });
+  });
 });
 
 describe("HttpLarkClient outbound markdown", () => {
@@ -148,6 +202,22 @@ describe("HttpLarkClient outbound markdown", () => {
     expect(calls).toHaveLength(chunks.length);
     calls.forEach((call, index) => {
       expectMarkdownPost(call.raw, chunks[index] ?? "", { reply_in_thread: false });
+    });
+  });
+
+  it("prepends at tags only on the first chunk of a long reply", async () => {
+    const text = `${"para\n".repeat(800)}**bold** and \`code\``;
+    const chunks = chunkText(text);
+    expect(chunks.length).toBeGreaterThan(1);
+
+    const recorded = larkFetch();
+    const client = createClient(recorded.fetchImpl);
+    await client.replyText("om_test_1", text, true, ["ou_test_alice"]);
+    const calls = messageCalls(recorded.calls);
+    expect(calls).toHaveLength(chunks.length);
+    expectMarkdownPost(calls[0]?.raw ?? "", chunks[0] ?? "", { reply_in_thread: true }, ["ou_test_alice"]);
+    calls.slice(1).forEach((call, index) => {
+      expectMarkdownPost(call.raw, chunks[index + 1] ?? "", { reply_in_thread: true });
     });
   });
 
@@ -221,6 +291,77 @@ describe("webhook callback outbound markdown", () => {
     expectMarkdownPost(call?.raw ?? "", MARKDOWN, { receive_id: "oc_test_ops" });
     runtime.store.close();
   });
+
+  it("prepends native at tags on a final callback reply", async () => {
+    const recorded = larkFetch();
+    const runtime = createOutboundApp(recorded.fetchImpl);
+    const token = insertRun(runtime.store, "01RUNMENTION", { messageId: "om_test_1", threadId: "omt_test_thread" });
+
+    const response = await runtime.app.request("/v1/runs/01RUNMENTION/events", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        type: "final",
+        seq: 1,
+        markdown: MARKDOWN,
+        mention_user_ids: ["ou_test_alice", " ou_test_alice ", "", "ou_test_bob"],
+      }),
+    });
+    expect(response.status).toBe(200);
+    const [call] = messageCalls(recorded.calls);
+    expectMarkdownPost(call?.raw ?? "", MARKDOWN, { reply_in_thread: true }, ["ou_test_alice", "ou_test_bob"]);
+    runtime.store.close();
+  });
+
+  it("mentions only the first chunk of a long final callback", async () => {
+    const text = `${"para\n".repeat(800)}please confirm`;
+    const chunks = chunkText(text);
+    expect(chunks.length).toBeGreaterThan(1);
+
+    const recorded = larkFetch();
+    const runtime = createOutboundApp(recorded.fetchImpl);
+    const token = insertRun(runtime.store, "01RUNCHUNKMENTION", { messageId: "om_test_1", threadId: null });
+
+    const response = await runtime.app.request("/v1/runs/01RUNCHUNKMENTION/events", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        type: "final",
+        seq: 1,
+        markdown: text,
+        mention_user_ids: ["ou_test_alice"],
+      }),
+    });
+    expect(response.status).toBe(200);
+    const calls = messageCalls(recorded.calls);
+    expect(calls).toHaveLength(chunks.length);
+    expectMarkdownPost(calls[0]?.raw ?? "", chunks[0] ?? "", { reply_in_thread: false }, ["ou_test_alice"]);
+    calls.slice(1).forEach((call, index) => {
+      expectMarkdownPost(call.raw, chunks[index + 1] ?? "", { reply_in_thread: false });
+    });
+    runtime.store.close();
+  });
+
+  it("rejects a final callback with an invalid mention id", async () => {
+    const recorded = larkFetch();
+    const runtime = createOutboundApp(recorded.fetchImpl);
+    const token = insertRun(runtime.store, "01RUNBADMENTION", { messageId: "om_test_1", threadId: null });
+
+    const response = await runtime.app.request("/v1/runs/01RUNBADMENTION/events", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        type: "final",
+        seq: 1,
+        markdown: MARKDOWN,
+        mention_user_ids: ["not-an-open-id"],
+      }),
+    });
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error: "invalid_event" });
+    expect(messageCalls(recorded.calls)).toHaveLength(0);
+    runtime.store.close();
+  });
 });
 
 describe("POST /v1/lark/messages outbound markdown", () => {
@@ -292,6 +433,121 @@ describe("POST /v1/lark/messages outbound markdown", () => {
     const [call] = messageCalls(recorded.calls);
     expect(call?.url).toBe(`${API_BASE}/open-apis/im/v1/messages?receive_id_type=chat_id`);
     expectMarkdownPost(call?.raw ?? "", MARKDOWN, { receive_id: "oc_test_ops" });
+    runtime.store.close();
+  });
+
+  it("prepends native at tags and accepts all", async () => {
+    const recorded = larkFetch();
+    const runtime = createOutboundApp(recorded.fetchImpl);
+    const response = await runtime.app.request("/v1/lark/messages", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${PROACTIVE_TOKEN}`,
+      },
+      body: JSON.stringify({
+        chat_id: "oc_test_ops",
+        markdown: MARKDOWN,
+        mention_user_ids: ["ou_test_alice", "all"],
+      }),
+    });
+    expect(response.status).toBe(200);
+    const [call] = messageCalls(recorded.calls);
+    expectMarkdownPost(call?.raw ?? "", MARKDOWN, { receive_id: "oc_test_ops" }, ["ou_test_alice", "all"]);
+    runtime.store.close();
+  });
+
+  it("deduplicates mention ids and ignores empty strings", async () => {
+    const recorded = larkFetch();
+    const runtime = createOutboundApp(recorded.fetchImpl);
+    const response = await runtime.app.request("/v1/lark/messages", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${PROACTIVE_TOKEN}`,
+      },
+      body: JSON.stringify({
+        chat_id: "oc_test_ops",
+        reply_to_message_id: "om_test_origin",
+        markdown: MARKDOWN,
+        mention_user_ids: ["ou_test_alice", "", "  ", "ou_test_alice", "ou_test_bob"],
+      }),
+    });
+    expect(response.status).toBe(200);
+    const [call] = messageCalls(recorded.calls);
+    expectMarkdownPost(call?.raw ?? "", MARKDOWN, { reply_in_thread: true }, ["ou_test_alice", "ou_test_bob"]);
+    runtime.store.close();
+  });
+
+  it("keeps the md-only post when mention_user_ids is empty", async () => {
+    const recorded = larkFetch();
+    const runtime = createOutboundApp(recorded.fetchImpl);
+    const response = await runtime.app.request("/v1/lark/messages", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${PROACTIVE_TOKEN}`,
+      },
+      body: JSON.stringify({
+        chat_id: "oc_test_ops",
+        markdown: MARKDOWN,
+        mention_user_ids: ["", "  "],
+      }),
+    });
+    expect(response.status).toBe(200);
+    const [call] = messageCalls(recorded.calls);
+    expectMarkdownPost(call?.raw ?? "", MARKDOWN, { receive_id: "oc_test_ops" });
+    runtime.store.close();
+  });
+
+  it("mentions only the first chunk of a long proactive markdown send", async () => {
+    const text = `${"para\n".repeat(800)}please review`;
+    const chunks = chunkText(text);
+    expect(chunks.length).toBeGreaterThan(1);
+
+    const recorded = larkFetch();
+    const runtime = createOutboundApp(recorded.fetchImpl);
+    const response = await runtime.app.request("/v1/lark/messages", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${PROACTIVE_TOKEN}`,
+      },
+      body: JSON.stringify({
+        chat_id: "oc_test_ops",
+        markdown: text,
+        mention_user_ids: ["ou_test_alice"],
+      }),
+    });
+    expect(response.status).toBe(200);
+    const calls = messageCalls(recorded.calls);
+    expect(calls).toHaveLength(chunks.length);
+    expectMarkdownPost(calls[0]?.raw ?? "", chunks[0] ?? "", { receive_id: "oc_test_ops" }, ["ou_test_alice"]);
+    calls.slice(1).forEach((call, index) => {
+      expectMarkdownPost(call.raw, chunks[index + 1] ?? "", { receive_id: "oc_test_ops" });
+    });
+    runtime.store.close();
+  });
+
+  it("rejects more than the mention cap after deduplication", async () => {
+    const recorded = larkFetch();
+    const runtime = createOutboundApp(recorded.fetchImpl);
+    const mentionUserIds = Array.from({ length: MAX_MENTION_USER_IDS + 1 }, (_, index) => `ou_test_user_${index}`);
+    const response = await runtime.app.request("/v1/lark/messages", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${PROACTIVE_TOKEN}`,
+      },
+      body: JSON.stringify({
+        chat_id: "oc_test_ops",
+        markdown: MARKDOWN,
+        mention_user_ids: mentionUserIds,
+      }),
+    });
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error: "invalid_message" });
+    expect(messageCalls(recorded.calls)).toHaveLength(0);
     runtime.store.close();
   });
 });

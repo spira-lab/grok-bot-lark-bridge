@@ -19,8 +19,8 @@ import type {
 export const TEST_TOKEN_KEY = "test-capability-token-key-32bytes!!";
 
 export class MemoryLarkClient implements LarkClient {
-  replies: Array<{ messageId: string; text: string; replyInThread: boolean }> = [];
-  sent: Array<{ chatId: string; text: string; threadId?: string | null }> = [];
+  replies: Array<{ messageId: string; text: string; replyInThread: boolean; mentionUserIds?: string[] }> = [];
+  sent: Array<{ chatId: string; text: string; threadId?: string | null; mentionUserIds?: string[] }> = [];
   imageReplies: Array<{ messageId: string; imageKey: string; replyInThread: boolean }> = [];
   imageSent: Array<{ chatId: string; imageKey: string }> = [];
   uploads: Array<{ filename: string; contentType: string; size: number; bytes: Buffer }> = [];
@@ -31,13 +31,33 @@ export class MemoryLarkClient implements LarkClient {
   failHistory = false;
   private seq = 0;
 
-  async replyText(messageId: string, text: string, replyInThread: boolean): Promise<string[]> {
-    this.replies.push({ messageId, text, replyInThread });
+  async replyText(
+    messageId: string,
+    text: string,
+    replyInThread: boolean,
+    mentionUserIds?: readonly string[],
+  ): Promise<string[]> {
+    this.replies.push({
+      messageId,
+      text,
+      replyInThread,
+      ...(mentionUserIds && mentionUserIds.length > 0 ? { mentionUserIds: [...mentionUserIds] } : {}),
+    });
     return [this.nextId()];
   }
 
-  async sendText(chatId: string, text: string, threadId?: string | null): Promise<string[]> {
-    this.sent.push({ chatId, text, threadId });
+  async sendText(
+    chatId: string,
+    text: string,
+    threadId?: string | null,
+    mentionUserIds?: readonly string[],
+  ): Promise<string[]> {
+    this.sent.push({
+      chatId,
+      text,
+      threadId,
+      ...(mentionUserIds && mentionUserIds.length > 0 ? { mentionUserIds: [...mentionUserIds] } : {}),
+    });
     return [this.nextId()];
   }
 

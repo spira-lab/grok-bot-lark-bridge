@@ -60,6 +60,7 @@ flowchart LR
 - `POST /v1/notify` 支持 HMAC、时间戳偏移检查、nonce 防重放和别名查找
 - 通过认证的 `POST /v1/lark/images` 与 `POST /v1/lark/messages`，可在回调令牌过期后继续发送后续结果、话题回复和截图
 - 出站 Markdown（回调 `final` / `error`、notify，以及 `POST /v1/lark/messages`）使用带 `md` 标签的 Lark `post`，聊天气泡里会渲染加粗、代码、链接和列表
+- 回调 `final` 事件和 `POST /v1/lark/messages` 可附带可选的 `mention_user_ids`，在消息前插入原生 Lark `at` 标签，从而真正 `@` 到对应成员
 - 通过认证的 `GET /v1/lark/threads/:threadId/messages` 与 `GET /v1/lark/messages/:messageId/resources/:fileKey`，可读取完整话题（含 `post` 与图片消息）并下载消息附件
 - 触发载荷包含 `chat_id`、`message_id`，以及存在时的 `root_id`，便于后续例程定位同一会话或话题
 - pino 结构化日志，并脱敏密钥字段
@@ -185,6 +186,18 @@ Content-Type: application/json
 
 `final` 和 `error` 回复以 Lark 富文本帖子（`msg_type: "post"`）发送，Markdown 会在普通聊天气泡里渲染。`content` 是 JSON 字符串，包含标题为空的 `zh_cn` 和 `en_us`。每种语言只有一个段落：`[{ "tag": "md", "text": "<markdown>" }]`。入站消息属于话题时，`reply_in_thread` 为 true。超过 3500 个字符的 Markdown 会拆成多条消息。`error` 回调使用同一帖子结构，正文为 `Grok Bot error: <message>`。`POST /v1/notify` 也使用同一帖子正文。
 
+若要触发真正的 Lark `@` 通知，可在 `final` 回调中附带可选的 `mention_user_ids`：
+
+```http
+POST /v1/runs/<run_id>/events
+Authorization: Bearer lbcap.v1....
+Content-Type: application/json
+
+{ "type": "final", "seq": 1, "markdown": "Please confirm this summary.", "mention_user_ids": ["ou_xxxxxxxx"] }
+```
+
+`mention_user_ids` 是 Lark `open_id` 数组（`ou_...`）。仅在需要 `@` 全员时传入 `"all"`。空字符串会被忽略，重复 id 会去重，最多接受 20 个不重复 id。列表非空时，第一条出站分片会在 Markdown 段落前插入原生 `at` 段落（多个 `{ "tag": "at", "user_id": "ou_..." }` 之间用空格分隔）。后续分片仍只包含 Markdown，避免重复通知。省略该字段或传入空列表时，仍使用原来的纯 `md` 帖子正文。
+
 静默回调示例：
 
 ```http
@@ -230,13 +243,14 @@ Content-Type: application/json
   "chat_id": "oc_xxxxxxxx",
   "reply_to_message_id": "om_xxxxxxxx",
   "markdown": "Here is the screenshot from the later run.",
-  "image_keys": ["img_xxxxxxxx"]
+  "image_keys": ["img_xxxxxxxx"],
+  "mention_user_ids": ["ou_xxxxxxxx"]
 }
 ```
 
 `POST /v1/lark/images` 也接受原始 `image/png`、`image/jpeg`、`image/webp` 或 `image/gif` 请求体，并可通过可选的 `?filename=` 查询参数指定文件名。超过 10 MB 的图片返回 HTTP 413。上传成功时返回 `{ "image_key": "img_xxxxxxxx" }`。
 
-`POST /v1/lark/messages` 需要提供 `chat_id` 或 `reply_to_message_id`，以及 `markdown` 和/或最多 10 个 `image_keys`。设置了 `reply_to_message_id` 时，`reply_in_thread` 默认为 `true`。若 `LARK_ALLOWED_CHATS` 非空，解析出的会话必须在该白名单中。发送成功时返回 `{ "ok": true, "message_ids": ["om_xxxxxxxx"] }`。`markdown` 使用与回调回复相同的 `post` / `md` 正文。每个 `image_key` 仍是单独的 `msg_type: "image"` 消息，其 `content` 为 JSON 字符串 `{ "image_key": "<key>" }`。
+`POST /v1/lark/messages` 需要提供 `chat_id` 或 `reply_to_message_id`，以及 `markdown` 和/或最多 10 个 `image_keys`。可选的 `mention_user_ids` 与 `final` 回调使用相同的原生 `at` 渲染。设置了 `reply_to_message_id` 时，`reply_in_thread` 默认为 `true`。若 `LARK_ALLOWED_CHATS` 非空，解析出的会话必须在该白名单中。发送成功时返回 `{ "ok": true, "message_ids": ["om_xxxxxxxx"] }`。`markdown` 使用与回调回复相同的 `post` / `md` 正文。每个 `image_key` 仍是单独的 `msg_type: "image"` 消息，其 `content` 为 JSON 字符串 `{ "image_key": "<key>" }`。
 
 用同一个 Bearer 令牌读取话题，再下载其中的图片：
 
@@ -336,7 +350,7 @@ pnpm build
 pnpm start
 ```
 
-测试覆盖 `/healthz`、Lark URL 校验与去重、HMAC 签名、能力令牌、SQLite、按场景添加确认表情、`no_reply` 完成运行、群聊/话题历史拉取、`post` 与图片文本提取、webhook 预览大小预算、`GET /v1/runs/:id/context`、主动 Lark 图片上传与消息发送、话题读取、消息资源下载，以及假 Lark 与假 Grok Bot 的回调闭环。
+测试覆盖 `/healthz`、Lark URL 校验与去重、HMAC 签名、能力令牌、SQLite、按场景添加确认表情、`no_reply` 完成运行、群聊/话题历史拉取、`post` 与图片文本提取、出站原生 `@` 提及、webhook 预览大小预算、`GET /v1/runs/:id/context`、主动 Lark 图片上传与消息发送、话题读取、消息资源下载，以及假 Lark 与假 Grok Bot 的回调闭环。
 
 ## 许可证
 

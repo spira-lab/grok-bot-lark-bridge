@@ -4,6 +4,7 @@ import { verifyCapabilityToken, verifyStoredTokenHash } from "./auth/capability.
 import { registerLarkReadRoutes } from "./api/lark-read.js";
 import { registerProactiveRoutes } from "./api/proactive.js";
 import { notifySchema, runEventSchema } from "./api/schemas.js";
+import { parseMentionUserIds } from "./lark/mentions.js";
 import { isGrokbotConfigured, isLarkConfigured, isNotifyConfigured, type BridgeConfig } from "./config.js";
 import type { LarkClient } from "./lark/types.js";
 import { normalizeMessageEvent } from "./lark/normalize.js";
@@ -140,6 +141,8 @@ export function createApp(deps: AppDeps): Hono {
     const parsed = runEventSchema.safeParse(json);
     if (!parsed.success) return c.json({ ok: false, error: "invalid_event" }, 400);
     const event = parsed.data;
+    const mentions = event.type === "final" ? parseMentionUserIds(event.mention_user_ids) : { ok: true as const, ids: [] };
+    if (!mentions.ok) return c.json({ ok: false, error: "invalid_event" }, 400);
 
     const inserted = deps.store.insertRunEvent(runId, event.seq, event.type, rawBody, now());
     if (!inserted) {
@@ -164,8 +167,8 @@ export function createApp(deps: AppDeps): Hono {
     const inThread = Boolean(run.threadId);
     if (event.type === "final") {
       try {
-        if (replyTarget) await deps.lark.replyText(replyTarget, event.markdown, inThread);
-        else if (run.chatId) await deps.lark.sendText(run.chatId, event.markdown);
+        if (replyTarget) await deps.lark.replyText(replyTarget, event.markdown, inThread, mentions.ids);
+        else if (run.chatId) await deps.lark.sendText(run.chatId, event.markdown, undefined, mentions.ids);
       } catch (error) {
         deps.logger.error({ err: error, runId }, "failed to deliver final Lark reply");
       }

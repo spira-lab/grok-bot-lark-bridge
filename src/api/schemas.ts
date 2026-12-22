@@ -1,5 +1,8 @@
 import { z } from "zod";
 
+/** Raw mention list; handlers trim, drop empties, dedupe, and cap unique ids. */
+export const mentionUserIdsSchema = z.array(z.string().max(128)).max(40).optional();
+
 export const runEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("progress"), seq: z.number().int().positive(), text: z.string().max(4000) }),
   z.object({ type: z.literal("delta"), seq: z.number().int().positive(), markdown: z.string().max(30_000) }),
@@ -7,6 +10,7 @@ export const runEventSchema = z.discriminatedUnion("type", [
     type: z.literal("final"),
     seq: z.number().int().positive(),
     markdown: z.string().max(30_000),
+    mention_user_ids: mentionUserIdsSchema,
   }),
   z.object({
     type: z.literal("error"),
@@ -39,6 +43,7 @@ export const proactiveMessageSchema = z.object({
   reply_in_thread: z.boolean().optional(),
   markdown: z.string().max(30_000).optional(),
   image_keys: z.array(z.string().min(1).max(256)).max(10).optional(),
+  mention_user_ids: mentionUserIdsSchema,
 });
 
 export type RunEvent = z.infer<typeof runEventSchema>;

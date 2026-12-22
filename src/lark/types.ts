@@ -78,8 +78,18 @@ export type LarkResource = {
 export type LarkResourceType = "image" | "file";
 
 export type LarkClient = {
-  replyText(messageId: string, text: string, replyInThread: boolean): Promise<string[]>;
-  sendText(chatId: string, text: string, threadId?: string | null): Promise<string[]>;
+  replyText(
+    messageId: string,
+    text: string,
+    replyInThread: boolean,
+    mentionUserIds?: readonly string[],
+  ): Promise<string[]>;
+  sendText(
+    chatId: string,
+    text: string,
+    threadId?: string | null,
+    mentionUserIds?: readonly string[],
+  ): Promise<string[]>;
   replyImage(messageId: string, imageKey: string, replyInThread: boolean): Promise<string>;
   sendImage(chatId: string, imageKey: string): Promise<string>;
   uploadImage(input: LarkImageUpload): Promise<string>;
