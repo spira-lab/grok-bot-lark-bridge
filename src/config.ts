@@ -51,6 +51,7 @@ export type BridgeConfig = {
   admins: string[];
   requireMention: boolean;
   ackReactionEmoji: string | null;
+  offlineReplyText: string;
   grokbotWebhookUrl: string;
   grokbotSenderSecret: string;
   grokbotSenderSecretNext: string;
@@ -156,6 +157,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
     admins: csv.parse(env.LARK_ADMINS),
     requireMention: requireMention ?? true,
     ackReactionEmoji: parseAckReactionEmoji(env),
+    offlineReplyText: envString(env, "OFFLINE_REPLY_TEXT"),
     grokbotWebhookUrl: envString(env, "GROKBOT_WEBHOOK_URL"),
     grokbotSenderSecret: envString(env, "GROKBOT_SENDER_SECRET"),
     grokbotSenderSecretNext: envString(env, "GROKBOT_SENDER_SECRET_NEXT"),
